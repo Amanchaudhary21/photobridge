@@ -1,0 +1,33 @@
+# PhotoBridge – Laptop ⇄ iPhone photo transfer
+
+A tiny web app that sends photos and videos **directly** from a Windows laptop (e.g. Dell) to any iPhone,
+and the other way too. No app install, no cable, no iCloud. Works in Safari on any iPhone (iOS 15+).
+
+## How to use
+1. On the **laptop**, open the website in Chrome/Edge. You'll see a QR code and a 6‑digit code.
+2. On the **iPhone**, open the Camera, scan the QR code and tap the link (or open the site and type the code).
+   Both devices must be on the **same Wi‑Fi**.
+3. On the laptop, click **Choose photos** (or drag & drop photos onto the page).
+4. On the iPhone, tap **Save to Photos** → choose **Save N Images** in the share sheet. Done – they're in the Photos app.
+
+Tap any single photo to save just that one. Sending from iPhone to laptop works the same way (laptop gets downloads).
+
+> “Move” = after the photos are saved on the iPhone, delete them from the laptop yourself. A website can't delete files on your laptop.
+
+## How it works
+- Plain static site (`public/`), no build step. Deployed on Vercel.
+- Devices connect peer‑to‑peer with WebRTC (PeerJS). The free PeerJS cloud server only introduces the two devices;
+  the photos never touch any server and are encrypted in transit (DTLS).
+- Files are sent in 16 KB chunks with flow control; the receiver confirms each file before the next one starts.
+
+## Run locally
+```
+cd public
+python -m http.server 8080
+```
+(For the iPhone to reach it, use the deployed HTTPS URL – Safari needs HTTPS for some features.)
+
+## Tips / troubleshooting
+- Keep both pages open and the iPhone screen on during the transfer.
+- “Could not connect”: put both devices on the same Wi‑Fi (not guest Wi‑Fi, no VPN), then retry.
+- If saving many photos at once fails on an old iPhone, tap the photos one by one.

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f172a">
+<title>PhotoBridge – Laptop ⇄ iPhone photo transfer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>📷 PhotoBridge</h1>
+  <p class="sub">Laptop ⇄ iPhone photo transfer · ल्यापटपबाट आइफोनमा फोटो पठाउनुहोस्</p>
+</header>
+
+<main>
+  <!-- Pairing screen -->
+  <section id="pair" class="card">
+    <h2>1. Connect your devices · जोड्नुहोस्</h2>
+    <p class="hint">Open this page on your <b>laptop</b>. Then scan the QR code with your <b>iPhone camera</b> (both on the same Wi‑Fi).<br>
+      यो पेज ल्यापटपमा खोल्नुहोस्, अनि आइफोनको क्यामेराले QR स्क्यान गर्नुहोस् (दुवै एउटै Wi‑Fi मा)।</p>
+    <div class="pairgrid">
+      <div class="qrbox">
+        <div id="qr" aria-label="QR code"></div>
+        <div class="code-label">Code · कोड</div>
+        <div id="mycode" class="code">······</div>
+        <div id="pairstatus" class="status">Starting…</div>
+      </div>
+      <div class="join">
+        <p><b>Or type the code from the other device:</b><br>अर्को डिभाइसको कोड टाइप गर्नुहोस्:</p>
+        <form id="joinform">
+          <input id="joincode" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="123456" autocomplete="off">
+          <button type="submit">Connect · जोड्नुहोस्</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- Connected screen -->
+  <section id="connected" class="hidden">
+    <div class="card connbar">
+      <span class="dot"></span> <span id="conntext">Connected · जोडियो</span>
+      <button id="disconnect" class="ghost">Disconnect</button>
+    </div>
+
+    <div class="card">
+      <h2>Send photos · फोटो पठाउनुहोस्</h2>
+      <label class="pick">
+        <input id="filepick" type="file" multiple accept="image/*,video/*,.heic,.heif">
+        <span>➕ Choose photos / videos · फोटो छान्नुहोस्</span>
+      </label>
+      <p class="hint">On the laptop you can also drag &amp; drop photos (or a whole folder's photos) onto this page.</p>
+      <div id="sendprogress"></div>
+    </div>
+
+    <div class="card">
+      <div class="rowhead">
+        <h2>Received · प्राप्त भएका <span id="rcount" class="badge">0</span></h2>
+      </div>
+      <div id="saveall-wrap" class="hidden">
+        <button id="saveall" class="primary">⬇️ Save all to Photos · सबै Photos मा सेभ गर्नुहोस्</button>
+        <p class="hint ios-only">iPhone: tap the button, then choose <b>“Save N Images”</b> in the share sheet. They go straight to your Photos app.<br>
+          बटन थिच्नुहोस्, अनि <b>“Save Images”</b> छान्नुहोस्।</p>
+      </div>
+      <div id="recvprogress"></div>
+      <div id="gallery" class="gallery"></div>
+    </div>
+  </section>
+
+  <div id="dropzone" class="hidden">Drop photos to send · यहाँ छोड्नुहोस्</div>
+</main>
+
+<footer>
+  Files go directly device‑to‑device (WebRTC, encrypted). Nothing is uploaded to a server.<br>
+  Keep this page open and the iPhone screen on while transferring.
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@2.0.4/dist/qrcode.js"></script>
+<script>
+  // Fallback to local copies if the CDN is unreachable
+  if (!window.Peer) document.write('<script src="vendor/peerjs.min.js"><\/script>');
+  if (!window.qrcode) document.write('<script src="vendor/qrcode.js"><\/script>');
+</script>
+<script src="app.js"></script>
+</body>
+</html>

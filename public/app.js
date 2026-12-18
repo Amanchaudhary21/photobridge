@@ -1,0 +1,483 @@
+/* PhotoBridge – direct laptop ⇄ iPhone photo transfer over WebRTC (PeerJS).
+ * Each device gets a 6-digit code. One device connects to the other's code
+ * (by QR scan or typing). After that, either side can send files.
+ * Files travel device-to-device; the PeerJS server is only used to introduce them.
+ */
+(() => {
+  'use strict';
+
+  const PREFIX = 'photobridge-v1-';
+  const CHUNK = 16 * 1024;          // safe DataChannel message size for Safari + Chrome
+  const READ_SLICE = 1024 * 1024;   // read files from disk 1 MB at a time
+  const HIGH_WATER = 1024 * 1024;   // pause sending while >1 MB is queued in the channel
+  const SHARE_BATCH = 20;           // how many files to hand the iOS share sheet at once
+
+  const PEER_OPTS = {
+    debug: 1,
+    config: {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+      ],
+    },
+  };
+
+  // Optional self-hosted signalling server: ?peerhost=example.com&peerport=443&peerpath=/
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('peerhost')) {
+    PEER_OPTS.host = qs.get('peerhost');
+    PEER_OPTS.port = Number(qs.get('peerport') || 443);
+    PEER_OPTS.path = qs.get('peerpath') || '/';
+    PEER_OPTS.secure = qs.get('peersecure') ? qs.get('peersecure') === '1' : PEER_OPTS.port === 443;
+  }
+
+  const ua = navigator.userAgent;
+  const isMobile = /iPhone|iPad|iPod|Android/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    pair: $('pair'), connected: $('connected'), qr: $('qr'), mycode: $('mycode'),
+    pairstatus: $('pairstatus'), joinform: $('joinform'), joincode: $('joincode'),
+    conntext: $('conntext'), disconnect: $('disconnect'), filepick: $('filepick'),
+    sendprogress: $('sendprogress'), recvprogress: $('recvprogress'), gallery: $('gallery'),
+    rcount: $('rcount'), saveall: $('saveall'), saveallWrap: $('saveall-wrap'), dropzone: $('dropzone'),
+  };
+
+  let peer = null;
+  let myCode = null;
+  let conn = null;
+  let lastJoinCode = null;      // set when *we* initiated the connection (for auto-reconnect)
+  let sending = false;
+  const sendQueue = [];
+  const received = [];          // { file: File, url, saved }
+  let wakeLock = null;
+
+  // ---------- helpers ----------
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const randCode = () => String(Math.floor(100000 + Math.random() * 900000));
+  const fmtBytes = (n) => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' :
+    n < 1073741824 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1073741824).toFixed(2) + ' GB';
+
+  const EXT_TYPES = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
+    heic: 'image/heic', heif: 'image/heif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff',
+    mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', avi: 'video/x-msvideo',
+  };
+  function guessType(name, type) {
+    if (type) return type;
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    return EXT_TYPES[ext] || 'application/octet-stream';
+  }
+
+  function setStatus(text, isErr) {
+    el.pairstatus.textContent = text;
+    el.pairstatus.classList.toggle('err', !!isErr);
+  }
+
+  function progressBlock(container, label) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = '<div class="ptext"></div><div class="bar"><div></div></div>';
+    container.prepend(wrap);
+    const text = wrap.querySelector('.ptext');
+    const bar = wrap.querySelector('.bar > div');
+    text.textContent = label;
+    return {
+      update(frac, t) { bar.style.width = (Math.min(1, frac) * 100).toFixed(1) + '%'; if (t) text.textContent = t; },
+      done(t, color) { bar.style.width = '100%'; if (color) bar.style.background = color; if (t) text.textContent = t; },
+      remove() { wrap.remove(); },
+    };
+  }
+
+  // ---------- QR ----------
+  function shareUrl(code) {
+    return location.origin + location.pathname + location.search + '#' + code;
+  }
+  function renderQR(code) {
+    try {
+      const qr = qrcode(0, 'M');
+      qr.addData(shareUrl(code));
+      qr.make();
+      el.qr.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+    } catch (e) {
+      el.qr.textContent = 'QR error';
+    }
+  }
+
+  // ---------- peer setup ----------
+  function startPeer() {
+    myCode = randCode();
+    el.mycode.textContent = myCode;
+    renderQR(myCode);
+    setStatus('Connecting to pairing server…');
+
+    peer = new Peer(PREFIX + myCode, PEER_OPTS);
+
+    peer.on('open', () => {
+      setStatus(conn && conn.open ? 'Connected' : 'Waiting for the other device… · अर्को डिभाइस पर्खँदै');
+      const hashCode = (location.hash || '').replace('#', '').trim();
+      if (/^\d{6}$/.test(hashCode) && hashCode !== myCode && !conn) {
+        history.replaceState(null, '', location.pathname + location.search);
+        joinCode(hashCode);
+      }
+    });
+
+    peer.on('connection', (c) => {
+      // the other device connected to us
+      lastJoinCode = null;
+      attachConnection(c);
+    });
+
+    peer.on('disconnected', () => {
+      // lost signalling server (e.g. phone screen locked). Existing data connection may still be alive.
+      setTimeout(() => { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 1000);
+    });
+
+    peer.on('error', (err) => {
+      console.warn('peer error', err.type, err);
+      if (err.type === 'unavailable-id') {
+        peer.destroy();
+        startPeer();
+      } else if (err.type === 'peer-unavailable') {
+        setStatus('No device found with that code. Check the code and that the other page is open. · कोड मिलेन', true);
+      } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') {
+        setStatus('Network problem – retrying… (check internet)', true);
+        setTimeout(() => { if (peer && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 2000);
+      } else {
+        setStatus('Error: ' + err.type, true);
+      }
+    });
+  }
+
+  function joinCode(code) {
+    if (!peer || peer.disconnected) { setStatus('Not ready yet, try again in a second', true); return; }
+    if (code === myCode) { setStatus('That is this device\'s own code. Enter the code shown on the OTHER device.', true); return; }
+    lastJoinCode = code;
+    setStatus('Connecting to ' + code + '… · जोडिँदै');
+    const c = peer.connect(PREFIX + code, { reliable: true, serialization: 'raw' });
+    attachConnection(c);
+    // If ICE never completes, tell the user.
+    setTimeout(() => {
+      if (c && !c.open && conn === c) {
+        setStatus('Could not connect. Make sure both devices are on the SAME Wi‑Fi, then try again.', true);
+      }
+    }, 20000);
+  }
+
+  function attachConnection(c) {
+    if (conn && conn !== c) { try { conn.close(); } catch (_) {} }
+    conn = c;
+    c.on('open', () => {
+      if (conn !== c) return;
+      onConnected();
+    });
+    c.on('data', (d) => { if (conn === c) onData(d); });
+    c.on('close', () => { if (conn === c) onDisconnected(); });
+    c.on('error', (e) => { console.warn('conn error', e); if (conn === c) onDisconnected(); });
+  }
+
+  function onConnected() {
+    setStatus('Connected');
+    el.pair.classList.add('hidden');
+    el.connected.classList.remove('hidden');
+    el.conntext.textContent = 'Connected · जोडियो ✓';
+    // Make sure the data channel signals when it drains
+    if (conn.dataChannel) conn.dataChannel.bufferedAmountLowThreshold = 256 * 1024;
+    requestWakeLock();
+    pumpQueue();
+  }
+
+  function onDisconnected() {
+    conn = null;
+    sending = false;
+    el.connected.classList.add('hidden');
+    el.pair.classList.remove('hidden');
+    if (received.length) {
+      // keep showing what we already got
+      el.connected.classList.remove('hidden');
+      el.conntext.textContent = 'Disconnected · छुट्यो – reconnect below';
+    }
+    setStatus('Disconnected. Scan / enter the code again to reconnect.', true);
+    if (lastJoinCode) {
+      const code = lastJoinCode;
+      setTimeout(() => { if (!conn && peer && !peer.disconnected) joinCode(code); }, 1500);
+    }
+  }
+
+  el.joinform.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = el.joincode.value.replace(/\D/g, '');
+    if (code.length !== 6) { setStatus('Enter the 6-digit code', true); return; }
+    joinCode(code);
+  });
+
+  el.disconnect.addEventListener('click', () => {
+    lastJoinCode = null;
+    if (conn) conn.close();
+    onDisconnected();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    if (peer && !peer.destroyed && peer.disconnected) peer.reconnect();
+    if (!conn && lastJoinCode) setTimeout(() => { if (!conn) joinCode(lastJoinCode); }, 800);
+    requestWakeLock();
+  });
+
+  async function requestWakeLock() {
+    try {
+      if ('wakeLock' in navigator && document.visibilityState === 'visible' && !wakeLock) {
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      }
+    } catch (_) { /* not supported – fine */ }
+  }
+
+  // ---------- sending ----------
+  function enqueue(files) {
+    const list = Array.from(files).filter((f) => f && f.size >= 0 && f.name);
+    if (!list.length) return;
+    sendQueue.push(...list);
+    pumpQueue();
+  }
+
+  el.filepick.addEventListener('change', () => {
+    enqueue(el.filepick.files);
+    el.filepick.value = '';
+  });
+
+  // Drag & drop (laptop)
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; if (conn && conn.open) el.dropzone.classList.remove('hidden'); });
+  window.addEventListener('dragleave', (e) => { e.preventDefault(); if (--dragDepth <= 0) { dragDepth = 0; el.dropzone.classList.add('hidden'); } });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault(); dragDepth = 0; el.dropzone.classList.add('hidden');
+    if (!conn || !conn.open) { alert('Connect a device first · पहिले डिभाइस जोड्नुहोस्'); return; }
+    const files = await filesFromDrop(e.dataTransfer);
+    enqueue(files.filter((f) => /^(image|video)\//.test(guessType(f.name, f.type))));
+  });
+
+  async function filesFromDrop(dt) {
+    const out = [];
+    const items = dt.items ? Array.from(dt.items) : [];
+    const entries = items.map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (!entries.length) return Array.from(dt.files || []);
+    async function walk(entry) {
+      if (entry.isFile) {
+        out.push(await new Promise((res, rej) => entry.file(res, rej)));
+      } else if (entry.isDirectory) {
+        const reader = entry.createReader();
+        let batch;
+        do {
+          batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+          for (const b of batch) await walk(b);
+        } while (batch.length);
+      }
+    }
+    for (const en of entries) await walk(en);
+    return out;
+  }
+
+  async function waitForDrain() {
+    const dc = conn && conn.dataChannel;
+    while (conn && conn.open && ((conn.bufferSize || 0) > 0 || (dc && dc.bufferedAmount > HIGH_WATER))) {
+      await new Promise((r) => {
+        let done = false;
+        const fin = () => { if (!done) { done = true; r(); } };
+        if (dc) dc.addEventListener('bufferedamountlow', fin, { once: true });
+        setTimeout(fin, 50);
+      });
+    }
+  }
+
+  const pendingAcks = new Map(); // id -> resolve
+
+  async function pumpQueue() {
+    if (sending || !conn || !conn.open || !sendQueue.length) return;
+    sending = true;
+    const total = sendQueue.length;
+    let n = 0;
+    const p = progressBlock(el.sendprogress, '');
+    try {
+      while (sendQueue.length && conn && conn.open) {
+        const file = sendQueue[0];
+        n++;
+        await sendFile(file, (frac) => p.update((n - 1 + frac) / total,
+          `Sending ${n}/${total}: ${file.name} (${fmtBytes(file.size)})`));
+        sendQueue.shift();
+      }
+      if (!sendQueue.length) p.done(`✅ Sent ${total} file(s) · ${total} वटा पठाइयो`, '#22c55e');
+      else p.done(`⚠️ Stopped – connection lost. ${sendQueue.length} file(s) will resume after reconnecting.`, '#f59e0b');
+    } catch (e) {
+      console.error(e);
+      p.done('⚠️ Send failed: ' + (e && e.message ? e.message : e) + ' – reconnect and it will resume.', '#ef4444');
+    } finally {
+      sending = false;
+    }
+  }
+
+  async function sendFile(file, onProgress) {
+    const c = conn;
+    const id = Math.random().toString(36).slice(2);
+    c.send(JSON.stringify({ t: 'meta', id, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
+    let sent = 0;
+    for (let off = 0; off < file.size; off += READ_SLICE) {
+      const buf = await file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer();
+      for (let i = 0; i < buf.byteLength; i += CHUNK) {
+        if (!c.open) throw new Error('connection closed');
+        await waitForDrain();
+        c.send(buf.slice(i, Math.min(buf.byteLength, i + CHUNK)));
+        sent += Math.min(CHUNK, buf.byteLength - i);
+        onProgress(file.size ? sent / file.size : 1);
+      }
+    }
+    // wait for receiver to confirm it has the whole file
+    const ack = new Promise((res) => pendingAcks.set(id, res));
+    c.send(JSON.stringify({ t: 'end', id }));
+    const ok = await Promise.race([ack, sleep(120000).then(() => false)]);
+    pendingAcks.delete(id);
+    if (!ok) throw new Error('no confirmation from receiver');
+    onProgress(1);
+  }
+
+  // ---------- receiving ----------
+  let incoming = null; // { meta, chunks, got, prog }
+
+  function onData(d) {
+    if (typeof d === 'string') {
+      let msg;
+      try { msg = JSON.parse(d); } catch (_) { return; }
+      if (msg.t === 'meta') {
+        incoming = { meta: msg, chunks: [], got: 0,
+          prog: progressBlock(el.recvprogress, `Receiving ${msg.name} (${fmtBytes(msg.size)})…`) };
+        if (msg.size === 0) incoming.prog.update(1);
+      } else if (msg.t === 'end') {
+        if (!incoming || incoming.meta.id !== msg.id) return;
+        const { meta, chunks, got, prog } = incoming;
+        incoming = null;
+        prog.remove();
+        if (got !== meta.size) {
+          conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: false }));
+          return;
+        }
+        const file = new File(chunks, meta.name, { type: meta.type, lastModified: meta.lastModified || Date.now() });
+        addReceived(file);
+        conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: true }));
+      } else if (msg.t === 'ack') {
+        const r = pendingAcks.get(msg.id);
+        if (r) r(!!msg.ok);
+      }
+      return;
+    }
+    // binary chunk
+    if (!incoming) return;
+    const ab = d instanceof ArrayBuffer ? d : (d && d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : null);
+    if (!ab) { if (d instanceof Blob) { incoming.chunks.push(d); incoming.got += d.size; } return; }
+    incoming.chunks.push(ab);
+    incoming.got += ab.byteLength;
+    incoming.prog.update(incoming.meta.size ? incoming.got / incoming.meta.size : 1,
+      `Receiving ${incoming.meta.name}: ${fmtBytes(incoming.got)} / ${fmtBytes(incoming.meta.size)}`);
+  }
+
+  function addReceived(file) {
+    const item = { file, url: URL.createObjectURL(file), saved: false };
+    received.push(item);
+    el.rcount.textContent = received.length;
+    el.saveallWrap.classList.remove('hidden');
+    updateSaveAllLabel();
+
+    const tile = document.createElement('div');
+    tile.className = 'tile';
+    tile.title = file.name;
+    tile.dataset.url = item.url;
+    const fallback = () => { tile.innerHTML = `<div class="fallback">📄 ${escapeHtml(file.name)}</div>`; };
+    if (file.type.startsWith('video/')) {
+      const v = document.createElement('video');
+      v.src = item.url; v.muted = true; v.playsInline = true; v.preload = 'metadata';
+      v.onerror = fallback;
+      tile.appendChild(v);
+    } else {
+      const img = document.createElement('img');
+      img.src = item.url; img.alt = file.name; img.loading = 'lazy';
+      img.onerror = fallback;
+      tile.appendChild(img);
+    }
+    tile.addEventListener('click', () => saveItems([item], tile));
+    item.tile = tile;
+    el.gallery.prepend(tile);
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function markSaved(items) {
+    for (const it of items) {
+      if (it.saved) continue;
+      it.saved = true;
+      const b = document.createElement('span');
+      b.className = 'saved'; b.textContent = '✓';
+      it.tile && it.tile.appendChild(b);
+    }
+    updateSaveAllLabel();
+  }
+
+  function updateSaveAllLabel() {
+    const unsaved = received.filter((r) => !r.saved).length;
+    if (!isMobile) {
+      el.saveall.textContent = unsaved ? `⬇️ Download all (${unsaved}) · सबै डाउनलोड गर्नुहोस्` : '✅ All downloaded';
+    } else if (unsaved > SHARE_BATCH) {
+      el.saveall.textContent = `⬇️ Save next ${SHARE_BATCH} of ${unsaved} to Photos · Photos मा सेभ गर्नुहोस्`;
+    } else {
+      el.saveall.textContent = unsaved ? `⬇️ Save ${unsaved} to Photos · Photos मा सेभ गर्नुहोस्` : '✅ All saved · सबै सेभ भयो';
+    }
+    el.saveall.disabled = unsaved === 0;
+    document.querySelectorAll('.ios-only').forEach((n) => n.classList.toggle('hidden', !isMobile));
+  }
+
+  el.saveall.addEventListener('click', () => {
+    const unsaved = received.filter((r) => !r.saved);
+    if (!unsaved.length) return;
+    saveItems(isMobile ? unsaved.slice(0, SHARE_BATCH) : unsaved);
+  });
+
+  // Must be called directly from a tap (iOS requires a user gesture for navigator.share)
+  function saveItems(items) {
+    const files = items.map((i) => i.file);
+    if (isMobile && navigator.canShare && navigator.share && navigator.canShare({ files })) {
+      navigator.share({ files }).then(() => markSaved(items)).catch((e) => {
+        if (e && e.name === 'AbortError') return; // user cancelled
+        console.warn('share failed', e);
+        if (items.length > 1) alert('Saving many at once failed. Tap each photo to save it one by one. · एक-एक गरी सेभ गर्नुहोस्');
+        else downloadItems(items);
+      });
+    } else {
+      downloadItems(items);
+    }
+  }
+
+  async function downloadItems(items) {
+    for (const it of items) {
+      const a = document.createElement('a');
+      a.href = it.url; a.download = it.file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      markSaved([it]);
+      if (items.length > 1) await sleep(350);
+    }
+  }
+
+  // ---------- go ----------
+  if (!window.Peer) {
+    setStatus('Failed to load. Refresh the page.', true);
+    return;
+  }
+  if (location.protocol === 'file:') {
+    setStatus('Open this from the website URL (not a local file) so the iPhone can scan it.', true);
+  }
+  updateSaveAllLabel();
+  startPeer();
+})();
