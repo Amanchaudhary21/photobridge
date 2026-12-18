@@ -62,3 +62,12 @@ body.is-phone .pairgrid { justify-content: flex-start; }
 .delbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .delbar button { margin: 0; }
 button.danger { border-color: #ef4444; color: #fca5a5; }
+.card2 { background: #0f172a; border-radius: 12px; padding: 12px; margin-top: 12px; }
+#flist { max-height: 320px; overflow: auto; margin: 6px 0 10px; }
+.frow { display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-bottom: 1px solid #1e293b; font-size: 14px; }
+.frow.head { border: 0; }
+.frow label { display: flex; align-items: center; gap: 8px; flex: 1; cursor: pointer; word-break: break-all; }
+.frow .n { color: #94a3b8; font-size: 12px; white-space: nowrap; }
+.frow input { width: 18px; height: 18px; }
+.fbtns { display: flex; gap: 8px; align-items: center; }
+.fbtns .ghost { margin-left: 0; }

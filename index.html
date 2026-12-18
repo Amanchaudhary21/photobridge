@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>PhotoBridge – Laptop ⇄ iPhone photo transfer</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <header>
@@ -54,10 +54,20 @@
         </label>
         <label class="pick">
           <input id="folderpick" type="file" webkitdirectory directory multiple>
-          <span>📁 Choose folder · फोल्डर छान्नुहोस्</span>
+          <span>📁 Choose folders · फोल्डरहरू छान्नुहोस्</span>
         </label>
       </div>
-      <p class="hint">A folder sends every photo/video inside it, sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to your iPhone, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
+      <div id="fpanel" class="card2 hidden">
+        <div class="frow head"><label><input type="checkbox" id="fall" checked> <b id="froot">Folders</b></label></div>
+        <div id="flist"></div>
+        <div class="fbtns">
+          <button id="fsend">📤 Send selected folders</button>
+          <button id="fcancel" class="ghost">Cancel</button>
+        </div>
+      </div>
+      <p class="hint"><b>Many folders at once:</b> click “Choose folders”, pick the folder that holds them (for example <i>Pictures</i>), then tick the folders you want and press Send.<br>
+        धेरै फोल्डर एकैचोटि: ती फोल्डर भएको मुख्य फोल्डर (जस्तै Pictures) छान्नुहोस्, अनि चाहिएका फोल्डरमा ✓ लगाएर Send थिच्नुहोस्।<br>
+        A folder sends every photo/video inside it, sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to your iPhone, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
         धेरै फोल्डर एकैचोटि: File Explorer मा Ctrl थिचेर छानेर यो page मा तान्नुहोस्।</p>
       <div id="sendprogress"></div>
       <button id="pcclear" class="ghost" style="margin-top:8px">🗑 Clear list · सूची हटाउनुहोस्</button>
@@ -98,6 +108,6 @@
   if (!window.Peer) document.write('<script src="vendor/peerjs.min.js"><\/script>');
   if (!window.qrcode) document.write('<script src="vendor/qrcode.js"><\/script>');
 </script>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

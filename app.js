@@ -279,8 +279,64 @@
     const files = Array.from(folderpick.files); // copy before clearing the input
     folderpick.value = '';
     if (!files.length) { note('⚠️ The folder was empty, or “Upload” was not clicked in the browser’s question. Try again and click Upload (nothing is uploaded to the internet).', true); return; }
-    addFolderFiles(files, 'folder');
+    showFolderPicker(files);
   });
+
+  // ---- choose many folders: list the sub-folders of the picked folder with checkboxes ----
+  let fgroups = null;
+  function showFolderPicker(files) {
+    const media = files.filter(isMedia);
+    const root = (files[0].webkitRelativePath || '').split('/')[0] || 'Folder';
+    if (!media.length) { note(`⚠️ No photos or videos found in “${root}”. · फोल्डरमा फोटो भेटिएन`, true); return; }
+    const groups = new Map();
+    for (const f of media) {
+      const parts = (f.webkitRelativePath || f.name).split('/');
+      const key = parts.length > 2 ? parts[1] : '';  // '' = photos directly in the chosen folder
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(f);
+    }
+    if (groups.size === 1) { enqueue(media, '📁 ' + root); return; } // nothing to choose
+    fgroups = { root, groups, checked: new Set(groups.keys()) };
+    renderFolderPicker();
+    document.getElementById('fpanel').classList.remove('hidden');
+  }
+  function renderFolderPicker() {
+    const { root, groups, checked } = fgroups;
+    const keys = [...groups.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)));
+    document.getElementById('froot').textContent = `All folders in “${root}” (${keys.length}) · सबै`;
+    document.getElementById('fall').checked = checked.size === keys.length;
+    const box = document.getElementById('flist'); box.innerHTML = '';
+    for (const k of keys) {
+      const list = groups.get(k);
+      const row = document.createElement('div'); row.className = 'frow';
+      const label = document.createElement('label');
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = checked.has(k);
+      cb.onchange = () => { if (cb.checked) checked.add(k); else checked.delete(k); renderFolderPicker(); };
+      label.append(cb, document.createTextNode(k === '' ? `🖼️ Photos directly in “${root}”` : '📁 ' + k));
+      const n = document.createElement('span'); n.className = 'n';
+      n.textContent = `${list.length} · ${fmtBytes(list.reduce((a, b) => a + b.size, 0))}`;
+      row.append(label, n); box.appendChild(row);
+    }
+    const sel = keys.filter((k) => checked.has(k));
+    const cnt = sel.reduce((a, k) => a + groups.get(k).length, 0);
+    const btn = document.getElementById('fsend');
+    btn.disabled = !cnt;
+    btn.textContent = `📤 Send ${sel.length} folder(s) – ${cnt} photos · पठाउनुहोस्`;
+  }
+  document.getElementById('fall').addEventListener('change', (e) => {
+    if (!fgroups) return;
+    if (e.target.checked) fgroups.checked = new Set(fgroups.groups.keys()); else fgroups.checked.clear();
+    renderFolderPicker();
+  });
+  document.getElementById('fsend').addEventListener('click', () => {
+    if (!fgroups) return;
+    for (const k of [...fgroups.groups.keys()].sort()) {
+      if (fgroups.checked.has(k)) enqueue(fgroups.groups.get(k), '📁 ' + (k || fgroups.root));
+    }
+    fgroups = null;
+    document.getElementById('fpanel').classList.add('hidden');
+  });
+  document.getElementById('fcancel').addEventListener('click', () => { fgroups = null; document.getElementById('fpanel').classList.add('hidden'); });
 
   // Drag & drop (laptop)
   let dragDepth = 0;
