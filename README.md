@@ -15,14 +15,14 @@ Tap any single photo to save just that one. Sending from iPhone to laptop works 
 > “Move” = after the photos are saved on the iPhone, delete them from the laptop yourself. A website can't delete files on your laptop.
 
 ## How it works
-- Plain static site (`public/`), no build step. Deployed on Vercel.
+- Plain static site (index.html, app.js, style.css at the repo root), no build step. Deployed on GitHub Pages.
 - Devices connect peer‑to‑peer with WebRTC (PeerJS). The free PeerJS cloud server only introduces the two devices;
   the photos never touch any server and are encrypted in transit (DTLS).
 - Files are sent in 16 KB chunks with flow control; the receiver confirms each file before the next one starts.
 
 ## Run locally
 ```
-cd public
+cd photobridge
 python -m http.server 8080
 ```
 (For the iPhone to reach it, use the deployed HTTPS URL – Safari needs HTTPS for some features.)
