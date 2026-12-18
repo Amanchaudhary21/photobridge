@@ -104,7 +104,10 @@
   // ---------- QR ----------
   function shareUrl(code) {
     // The QR only opens the website. For security the iPhone must still type the code.
-    return location.origin + location.pathname + location.search;
+    // A random "s" makes Safari open a fresh page (not an old, already-connected tab)
+    const q = new URLSearchParams(location.search);
+    q.set('s', Math.random().toString(36).slice(2, 8));
+    return location.origin + location.pathname + '?' + q.toString();
   }
   function renderQR(code) {
     try {
@@ -206,11 +209,8 @@
       el.connected.classList.remove('hidden');
       el.conntext.textContent = 'Disconnected · छुट्यो – reconnect below';
     }
-    setStatus('Disconnected. Scan / enter the code again to reconnect.', true);
-    if (lastJoinCode) {
-      const code = lastJoinCode;
-      setTimeout(() => { if (!conn && peer && !peer.disconnected) joinCode(code); }, 1500);
-    }
+    setStatus('Disconnected. Type the code again to reconnect.', true);
+    lastJoinCode = null; // never reconnect by itself: the code must be typed again
   }
 
   el.joinform.addEventListener('submit', (e) => {
@@ -229,7 +229,6 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     if (peer && !peer.destroyed && peer.disconnected) peer.reconnect();
-    if (!conn && lastJoinCode) setTimeout(() => { if (!conn) joinCode(lastJoinCode); }, 800);
     requestWakeLock();
   });
 
@@ -484,6 +483,10 @@
       tile.appendChild(img);
     }
     tile.addEventListener('click', () => { if (!item.saved) saveItems([item]); });
+    const del = document.createElement('button');
+    del.className = 'del'; del.title = 'Delete'; del.textContent = '✕';
+    del.addEventListener('click', (e) => { e.stopPropagation(); deleteItems([item]); });
+    tile.appendChild(del);
     item.tile = tile;
     el.gallery.prepend(tile);
   }
@@ -491,6 +494,31 @@
   function escapeHtml(s) {
     return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
+
+  // Remove photos from this page (frees memory). Photos already saved in the Photos app stay there.
+  function deleteItems(items) {
+    for (const it of items) {
+      const i = received.indexOf(it);
+      if (i < 0) continue;
+      received.splice(i, 1);
+      if (!it.saved) heldBytes -= it.size;
+      if (it.url) URL.revokeObjectURL(it.url);
+      it.file = null; it.url = null;
+      if (it.tile) it.tile.remove();
+    }
+    el.saveallWrap.classList.toggle('hidden', !received.length);
+    updateSaveAllLabel();
+    if (pausedSender && !needPause() && conn && conn.open) {
+      pausedSender = false;
+      conn.send(JSON.stringify({ t: 'resume' }));
+    }
+  }
+  document.getElementById('delsaved').addEventListener('click', () => deleteItems(received.filter((r) => r.saved)));
+  document.getElementById('delall').addEventListener('click', () => {
+    if (!received.length) return;
+    if (confirm(`Delete all ${received.length} photo(s) from this page?\n(Photos you already saved stay in your Photos app.)\n\nयो page बाट सबै फोटो हटाउने?`)) deleteItems(received.slice());
+  });
+  document.getElementById('pcclear').addEventListener('click', () => { el.sendprogress.innerHTML = ''; });
 
   function markSaved(items) {
     for (const it of items) {
@@ -526,6 +554,8 @@
       el.saveall.textContent = unsaved ? `⬇️ Save ${unsaved} to Photos · Photos मा सेभ गर्नुहोस्` : '✅ All saved · सबै सेभ भयो';
     }
     el.saveall.disabled = unsaved === 0;
+    document.getElementById('delbar').classList.toggle('hidden', !received.length);
+    document.getElementById('delsaved').disabled = savedCount === 0;
     document.querySelectorAll('.ios-only').forEach((n) => n.classList.toggle('hidden', !isMobile));
   }
 
