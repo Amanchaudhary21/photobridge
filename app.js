@@ -246,9 +246,27 @@
     const list = Array.from(files).filter((f) => f && f.size >= 0 && f.name);
     if (!list.length) return;
     sendQueue.push(...list);
-    const bytes = list.reduce((a, b) => a + b.size, 0);
-    note(`➕ ${label ? label + ': ' : ''}${list.length} photo(s)/video(s) added (${fmtBytes(bytes)}) – sending… · थपियो, पठाउँदै`);
+    // one status row per folder: ⏳ waiting → 📤 sending x/y → ✅ sent
+    const g = { label: label || 'Photos', total: list.length, sent: 0, skipped: 0, bytes: list.reduce((a, b) => a + b.size, 0), row: document.createElement('div') };
+    g.row.className = 'grow';
+    document.getElementById('groups').appendChild(g.row);
+    for (const f of list) fileGroup.set(f, g);
+    renderGroup(g);
     pumpQueue();
+  }
+  const fileGroup = new WeakMap();
+  function renderGroup(g, active) {
+    const done = g.sent + g.skipped >= g.total;
+    const icon = done ? '✅' : active ? '📤' : '⏳';
+    const state = done ? (g.skipped ? `sent (${g.skipped} skipped) · पठाइयो` : 'sent · पठाइयो')
+      : g.sent ? `sending… ${g.sent}/${g.total} · पठाउँदै` : (active ? 'sending… · पठाउँदै' : 'waiting · पर्खँदै');
+    g.row.classList.toggle('done', done);
+    g.row.classList.toggle('active', !!active && !done);
+    g.row.innerHTML = '';
+    const box = document.createElement('span'); box.className = 'gbox'; box.textContent = icon;
+    const name = document.createElement('span'); name.className = 'gname'; name.textContent = `${g.label.replace(/^📁 /, '📁 ')}`;
+    const info = document.createElement('span'); info.className = 'ginfo'; info.textContent = `${g.total} photos · ${fmtBytes(g.bytes)} — ${state}`;
+    g.row.append(box, name, info);
   }
   function note(text, isErr) {
     const d = document.createElement('div');
@@ -397,6 +415,8 @@
       while (sendQueue.length && conn && conn.open) {
         const file = sendQueue[0];
         n++;
+        const g = fileGroup.get(file);
+        if (g) renderGroup(g, true);
         let res;
         try {
           res = await sendFile(file, (frac) => p.update((n - 1 + frac) / Math.max(total, n),
@@ -404,12 +424,14 @@
         } catch (e) {
           if (e && e.unreadable) { // e.g. OneDrive "online-only" file: skip it, keep going
             sendQueue.shift();
+            if (g) { g.skipped++; renderGroup(g, true); }
             note(`⚠️ Skipped ${file.name}: Windows could not read it (if it's in OneDrive, right‑click the folder → “Always keep on this device”).`, true);
             continue;
           }
           throw e;
         }
         sendQueue.shift();
+        if (g) { g.sent++; renderGroup(g, true); }
         if (res.hold && sendQueue.length) {
           p.update(n / total, `⏸ ${n}/${total} sent. Waiting: tap “Save to Photos” on the iPhone to continue · iPhone मा Save थिच्नुहोस्`);
           await waitForResume();
@@ -574,7 +596,10 @@
     if (!received.length) return;
     if (confirm(`Delete all ${received.length} photo(s) from this page?\n(Photos you already saved stay in your Photos app.)\n\nयो page बाट सबै फोटो हटाउने?`)) deleteItems(received.slice());
   });
-  document.getElementById('pcclear').addEventListener('click', () => { el.sendprogress.innerHTML = ''; });
+  document.getElementById('pcclear').addEventListener('click', () => {
+    el.sendprogress.innerHTML = '';
+    document.querySelectorAll('#groups .grow.done').forEach((r) => r.remove()); // keep folders still waiting
+  });
 
   function markSaved(items) {
     for (const it of items) {
