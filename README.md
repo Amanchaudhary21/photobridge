@@ -5,7 +5,7 @@ and the other way too. No app install, no cable, no iCloud. Works in Safari on a
 
 ## How to use
 1. On the **laptop**, open the website in Chrome/Edge. You'll see a QR code and a 6‑digit code.
-2. On the **iPhone**, open the Camera, scan the QR code and tap the link (or open the site and type the code).
+2. On the **iPhone**, scan the QR code with the Camera to open the site, then **type the 6‑digit code** shown on the laptop (scanning alone does not connect, for security). Both devices must be on the same Wi‑Fi.
    Both devices must be on the **same Wi‑Fi**.
 3. On the laptop, click **Choose photos** or **Choose folder** (whole folder incl. sub‑folders), or drag several folders from File Explorer onto the page.
 4. On the iPhone, tap **Save to Photos** → choose **Save N Images** in the share sheet. Done – they're in the Photos app.
