@@ -54,3 +54,7 @@ footer { text-align: center; color: #64748b; font-size: 12px; padding: 10px 16px
 .err { color: #f87171; }
 .pausednote { background: #422006; color: #fde68a; border-radius: 10px; padding: 10px 12px; font-size: 14px; line-height: 1.5; margin-bottom: 10px; }
 .tile.done { opacity: .55; cursor: default; }
+.pickrow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 600px) { .pickrow { grid-template-columns: 1fr; } }
+body.is-phone .pc-only, body.is-pc .phone-only { display: none !important; }
+body.is-phone .pairgrid { justify-content: flex-start; }

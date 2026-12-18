@@ -83,6 +83,8 @@
   function setStatus(text, isErr) {
     el.pairstatus.textContent = text;
     el.pairstatus.classList.toggle('err', !!isErr);
+    const s2 = document.getElementById('pairstatus2');
+    if (s2) { s2.textContent = /^Waiting/.test(text) ? '' : text; s2.classList.toggle('err', !!isErr); }
   }
 
   function progressBlock(container, label) {
@@ -260,6 +262,13 @@
   el.filepick.addEventListener('change', () => {
     enqueue(el.filepick.files);
     el.filepick.value = '';
+  });
+  const folderpick = document.getElementById('folderpick');
+  folderpick.addEventListener('change', () => {
+    const media = Array.from(folderpick.files).filter((f) => /^(image|video)\//.test(guessType(f.name, f.type)));
+    if (!media.length && folderpick.files.length) alert('No photos or videos in that folder. · त्यो फोल्डरमा फोटो छैन।');
+    enqueue(media);
+    folderpick.value = '';
   });
 
   // Drag & drop (laptop)
@@ -528,6 +537,8 @@
   if (location.protocol === 'file:') {
     setStatus('Open this from the website URL (not a local file) so the iPhone can scan it.', true);
   }
+  // One direction only: the laptop shows the QR and sends, the iPhone scans and receives.
+  document.body.classList.add(isMobile ? 'is-phone' : 'is-pc');
   updateSaveAllLabel();
   startPeer();
 })();

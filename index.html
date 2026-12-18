@@ -21,18 +21,19 @@
     <p class="hint">Open this page on your <b>laptop</b>. Then scan the QR code with your <b>iPhone camera</b> (both on the same Wi‑Fi).<br>
       यो पेज ल्यापटपमा खोल्नुहोस्, अनि आइफोनको क्यामेराले QR स्क्यान गर्नुहोस् (दुवै एउटै Wi‑Fi मा)।</p>
     <div class="pairgrid">
-      <div class="qrbox">
+      <div class="qrbox pc-only">
         <div id="qr" aria-label="QR code"></div>
         <div class="code-label">Code · कोड</div>
         <div id="mycode" class="code">······</div>
         <div id="pairstatus" class="status">Starting…</div>
       </div>
-      <div class="join">
-        <p><b>Or type the code from the other device:</b><br>अर्को डिभाइसको कोड टाइप गर्नुहोस्:</p>
+      <div class="join phone-only">
+        <p><b>Scan the QR code on your laptop with the iPhone camera,</b> or type the code shown under it:<br>ल्यापटपको QR स्क्यान गर्नुहोस्, वा त्यसको तलको कोड टाइप गर्नुहोस्:</p>
         <form id="joinform">
           <input id="joincode" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="123456" autocomplete="off">
           <button type="submit">Connect · जोड्नुहोस्</button>
         </form>
+        <div id="pairstatus2" class="status"></div>
       </div>
     </div>
   </section>
@@ -44,17 +45,24 @@
       <button id="disconnect" class="ghost">Disconnect</button>
     </div>
 
-    <div class="card">
+    <div class="card pc-only">
       <h2>Send photos · फोटो पठाउनुहोस्</h2>
-      <label class="pick">
-        <input id="filepick" type="file" multiple accept="image/*,video/*,.heic,.heif">
-        <span>➕ Choose photos / videos · फोटो छान्नुहोस्</span>
-      </label>
-      <p class="hint">On the laptop you can also drag &amp; drop photos (or a whole folder's photos) onto this page.</p>
+      <div class="pickrow">
+        <label class="pick">
+          <input id="filepick" type="file" multiple accept="image/*,video/*,.heic,.heif">
+          <span>🖼️ Choose photos · फोटो छान्नुहोस्</span>
+        </label>
+        <label class="pick">
+          <input id="folderpick" type="file" webkitdirectory directory multiple>
+          <span>📁 Choose folder · फोल्डर छान्नुहोस्</span>
+        </label>
+      </div>
+      <p class="hint">A folder sends every photo/video inside it, sub‑folders too. Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
+        धेरै फोल्डर एकैचोटि: File Explorer मा Ctrl थिचेर छानेर यो page मा तान्नुहोस्।</p>
       <div id="sendprogress"></div>
     </div>
 
-    <div class="card">
+    <div class="card phone-only">
       <div class="rowhead">
         <h2>Received · प्राप्त भएका <span id="rcount" class="badge">0</span></h2>
       </div>
