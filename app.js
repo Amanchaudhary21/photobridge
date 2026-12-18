@@ -103,7 +103,8 @@
 
   // ---------- QR ----------
   function shareUrl(code) {
-    return location.origin + location.pathname + location.search + '#' + code;
+    // The QR only opens the website. For security the iPhone must still type the code.
+    return location.origin + location.pathname + location.search;
   }
   function renderQR(code) {
     try {
@@ -117,13 +118,9 @@
   }
 
   // ---------- peer setup ----------
-  // Keep the same code (and QR) on this device between visits
-  let codeTries = 0;
+  // A new secret code every time the page opens (security). The QR stays the same.
   function startPeer() {
-    const kept = !isMobile && codeTries <= 1 ? localStorage.getItem('pb-code') : null;
-    myCode = /^\d{6}$/.test(kept || '') ? kept : randCode();
-    codeTries++;
-    try { localStorage.setItem('pb-code', myCode); } catch (_) {}
+    myCode = randCode();
     el.mycode.textContent = myCode;
     renderQR(myCode);
     setStatus('Connecting to pairing server…');
@@ -132,11 +129,6 @@
 
     peer.on('open', () => {
       setStatus(conn && conn.open ? 'Connected' : 'Waiting for the other device… · अर्को डिभाइस पर्खँदै');
-      const hashCode = (location.hash || '').replace('#', '').trim();
-      if (/^\d{6}$/.test(hashCode) && hashCode !== myCode && !conn) {
-        history.replaceState(null, '', location.pathname + location.search);
-        joinCode(hashCode);
-      }
     });
 
     peer.on('connection', (c) => {
@@ -154,8 +146,7 @@
       console.warn('peer error', err.type, err);
       if (err.type === 'unavailable-id') {
         peer.destroy();
-        if (codeTries === 1) setTimeout(startPeer, 3000); // old session may still be closing: retry same code once
-        else startPeer();
+        startPeer();
       } else if (err.type === 'peer-unavailable') {
         setStatus('No device found with that code. Check the code and that the other page is open. · कोड मिलेन', true);
       } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') {
@@ -252,23 +243,44 @@
   }
 
   // ---------- sending ----------
-  function enqueue(files) {
+  function enqueue(files, label) {
     const list = Array.from(files).filter((f) => f && f.size >= 0 && f.name);
     if (!list.length) return;
     sendQueue.push(...list);
+    const bytes = list.reduce((a, b) => a + b.size, 0);
+    note(`➕ ${label ? label + ': ' : ''}${list.length} photo(s)/video(s) added (${fmtBytes(bytes)}) – sending… · थपियो, पठाउँदै`);
     pumpQueue();
+  }
+  function note(text, isErr) {
+    const d = document.createElement('div');
+    d.className = 'ptext' + (isErr ? ' err' : '');
+    d.style.margin = '6px 0';
+    d.textContent = text;
+    el.sendprogress.prepend(d);
+  }
+  const isMedia = (f) => /^(image|video)\//.test(guessType(f.name, f.type));
+  function addFolderFiles(all, fallbackName) {
+    const arr = Array.from(all);
+    const media = arr.filter(isMedia);
+    const top = new Set(arr.map((f) => (f.webkitRelativePath || '').split('/')[0]).filter(Boolean));
+    const name = top.size ? [...top].join(', ') : fallbackName;
+    if (!media.length) {
+      note(`⚠️ No photos or videos found in “${name}” (${arr.length} other file(s)). · फोल्डरमा फोटो भेटिएन`, true);
+      return;
+    }
+    enqueue(media, '📁 ' + name);
   }
 
   el.filepick.addEventListener('change', () => {
-    enqueue(el.filepick.files);
+    enqueue(el.filepick.files, '🖼️ Photos');
     el.filepick.value = '';
   });
   const folderpick = document.getElementById('folderpick');
   folderpick.addEventListener('change', () => {
-    const media = Array.from(folderpick.files).filter((f) => /^(image|video)\//.test(guessType(f.name, f.type)));
-    if (!media.length && folderpick.files.length) alert('No photos or videos in that folder. · त्यो फोल्डरमा फोटो छैन।');
-    enqueue(media);
+    const files = Array.from(folderpick.files); // copy before clearing the input
     folderpick.value = '';
+    if (!files.length) { note('⚠️ The folder was empty, or “Upload” was not clicked in the browser’s question. Try again and click Upload (nothing is uploaded to the internet).', true); return; }
+    addFolderFiles(files, 'folder');
   });
 
   // Drag & drop (laptop)
@@ -280,7 +292,9 @@
     e.preventDefault(); dragDepth = 0; el.dropzone.classList.add('hidden');
     if (!conn || !conn.open) { alert('Connect a device first · पहिले डिभाइस जोड्नुहोस्'); return; }
     const files = await filesFromDrop(e.dataTransfer);
-    enqueue(files.filter((f) => /^(image|video)\//.test(guessType(f.name, f.type))));
+    const media = files.filter(isMedia);
+    if (!media.length) { note(`⚠️ No photos or videos in what you dropped (${files.length} file(s)).`, true); return; }
+    enqueue(media, '📁 Dropped');
   });
 
   async function filesFromDrop(dt) {
@@ -328,8 +342,18 @@
       while (sendQueue.length && conn && conn.open) {
         const file = sendQueue[0];
         n++;
-        const res = await sendFile(file, (frac) => p.update((n - 1 + frac) / total,
-          `Sending ${n}/${total}: ${file.name} (${fmtBytes(file.size)})`));
+        let res;
+        try {
+          res = await sendFile(file, (frac) => p.update((n - 1 + frac) / Math.max(total, n),
+            `Sending ${n}/${Math.max(total, n)}: ${file.name} (${fmtBytes(file.size)})`));
+        } catch (e) {
+          if (e && e.unreadable) { // e.g. OneDrive "online-only" file: skip it, keep going
+            sendQueue.shift();
+            note(`⚠️ Skipped ${file.name}: Windows could not read it (if it's in OneDrive, right‑click the folder → “Always keep on this device”).`, true);
+            continue;
+          }
+          throw e;
+        }
         sendQueue.shift();
         if (res.hold && sendQueue.length) {
           p.update(n / total, `⏸ ${n}/${total} sent. Waiting: tap “Save to Photos” on the iPhone to continue · iPhone मा Save थिच्नुहोस्`);
@@ -352,7 +376,12 @@
     c.send(JSON.stringify({ t: 'meta', id, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
     let sent = 0;
     for (let off = 0; off < file.size; off += READ_SLICE) {
-      const buf = await file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer();
+      let buf;
+      try { buf = await file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer(); }
+      catch (err) {
+        c.send(JSON.stringify({ t: 'abort', id }));
+        const e2 = new Error('cannot read ' + file.name); e2.unreadable = true; throw e2;
+      }
       for (let i = 0; i < buf.byteLength; i += CHUNK) {
         if (!c.open) throw new Error('connection closed');
         await waitForDrain();
@@ -397,6 +426,8 @@
         incoming = { meta: msg, chunks: [], got: 0,
           prog: progressBlock(el.recvprogress, `Receiving ${msg.name} (${fmtBytes(msg.size)})…`) };
         if (msg.size === 0) incoming.prog.update(1);
+      } else if (msg.t === 'abort') {
+        if (incoming && incoming.meta.id === msg.id) { incoming.prog.remove(); incoming = null; }
       } else if (msg.t === 'end') {
         if (!incoming || incoming.meta.id !== msg.id) return;
         const { meta, chunks, got, prog } = incoming;
