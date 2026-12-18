@@ -115,8 +115,13 @@
   }
 
   // ---------- peer setup ----------
+  // Keep the same code (and QR) on this device between visits
+  let codeTries = 0;
   function startPeer() {
-    myCode = randCode();
+    const kept = !isMobile && codeTries <= 1 ? localStorage.getItem('pb-code') : null;
+    myCode = /^\d{6}$/.test(kept || '') ? kept : randCode();
+    codeTries++;
+    try { localStorage.setItem('pb-code', myCode); } catch (_) {}
     el.mycode.textContent = myCode;
     renderQR(myCode);
     setStatus('Connecting to pairing server…');
@@ -147,7 +152,8 @@
       console.warn('peer error', err.type, err);
       if (err.type === 'unavailable-id') {
         peer.destroy();
-        startPeer();
+        if (codeTries === 1) setTimeout(startPeer, 3000); // old session may still be closing: retry same code once
+        else startPeer();
       } else if (err.type === 'peer-unavailable') {
         setStatus('No device found with that code. Check the code and that the other page is open. · कोड मिलेन', true);
       } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') {
