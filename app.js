@@ -7,9 +7,13 @@
   'use strict';
 
   const PREFIX = 'photobridge-v1-';
-  const CHUNK = 16 * 1024;          // safe DataChannel message size for Safari + Chrome
-  const READ_SLICE = 1024 * 1024;   // read files from disk 1 MB at a time
-  const HIGH_WATER = 1024 * 1024;   // pause sending while >1 MB is queued in the channel
+  const CHUNK = 16 * 1024;          // fallback DataChannel message size (always safe)
+  const BIG_CHUNK = 64 * 1024;      // used when both browsers allow it: 4x fewer messages
+  const READ_SLICE = 4 * 1024 * 1024; // read files from disk 4 MB at a time (next one read ahead)
+  const HIGH_WATER = 4 * 1024 * 1024; // keep up to 4 MB queued in the channel so Wi‑Fi never idles
+  const LOW_WATER = 1024 * 1024;      // refill when the queue drops below 1 MB
+  const MAX_INFLIGHT = 6;             // files sent but not yet confirmed (no waiting between photos)
+  const MAX_INFLIGHT_BYTES = 96 * 1024 * 1024;
   const SHARE_BATCH = 40;           // how many files to hand the iOS share sheet at once
   // Received files live in memory until saved. Safari on iPhone crashes if a tab holds too
   // much, so the receiver pauses the sender once this many bytes are waiting to be saved.
@@ -62,6 +66,7 @@
   let heldBytes = 0;            // bytes received but not yet saved (still in memory)
   let pausedSender = false;     // we asked the sender to wait until we save
   let resumeWaiter = null;      // sender side: resolves when receiver says resume
+  let remotePaused = false;     // sender side: receiver asked us to wait until it saves
 
   // ---------- helpers ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,8 +99,16 @@
     const text = wrap.querySelector('.ptext');
     const bar = wrap.querySelector('.bar > div');
     text.textContent = label;
+    let last = 0;
     return {
-      update(frac, t) { bar.style.width = (Math.min(1, frac) * 100).toFixed(1) + '%'; if (t) text.textContent = t; },
+      update(frac, t) {
+        // redraw at most ~8 times a second: drawing on every chunk slows the transfer down
+        const now = Date.now();
+        if (frac < 1 && now - last < 120) return;
+        last = now;
+        bar.style.width = (Math.min(1, frac) * 100).toFixed(1) + '%';
+        if (t) text.textContent = typeof t === 'function' ? t() : t;
+      },
       done(t, color) { bar.style.width = '100%'; if (color) bar.style.background = color; if (t) text.textContent = t; },
       remove() { wrap.remove(); },
     };
@@ -194,7 +207,8 @@
     el.connected.classList.remove('hidden');
     el.conntext.textContent = 'Connected · जोडियो ✓';
     // Make sure the data channel signals when it drains
-    if (conn.dataChannel) conn.dataChannel.bufferedAmountLowThreshold = 256 * 1024;
+    if (conn.dataChannel) conn.dataChannel.bufferedAmountLowThreshold = LOW_WATER;
+    remotePaused = false;
     requestWakeLock();
     pumpQueue();
   }
@@ -391,8 +405,12 @@
     return out;
   }
 
-  async function waitForDrain() {
+  function waitForDrain() {
     const dc = conn && conn.dataChannel;
+    if (!((conn.bufferSize || 0) > 0 || (dc && dc.bufferedAmount > HIGH_WATER))) return null;
+    return drainSlow(dc);
+  }
+  async function drainSlow(dc) {
     while (conn && conn.open && ((conn.bufferSize || 0) > 0 || (dc && dc.bufferedAmount > HIGH_WATER))) {
       await new Promise((r) => {
         let done = false;
@@ -405,25 +423,59 @@
 
   const pendingAcks = new Map(); // id -> resolve
 
+  function chunkSize() {
+    const pc = conn && conn.peerConnection;
+    const max = pc && pc.sctp && pc.sctp.maxMessageSize;
+    return max && max >= BIG_CHUNK ? BIG_CHUNK : CHUNK;
+  }
+
   async function pumpQueue() {
     if (sending || !conn || !conn.open || !sendQueue.length) return;
     sending = true;
-    const total = sendQueue.length;
-    let n = 0;
+    let total = sendQueue.length;
+    let n = 0, done = 0;
     const p = progressBlock(el.sendprogress, '');
+    const unacked = [];            // sent, waiting for the iPhone's confirmation
+    const inflight = new Set();
+    let inflightBytes = 0, failed = null;
+    const t0 = Date.now();
+    let bytesOut = 0;
+    const speed = () => {
+      const sec = (Date.now() - t0) / 1000;
+      return sec > 0.5 ? ` · ${fmtBytes(bytesOut / sec)}/s` : '';
+    };
     try {
       while (sendQueue.length && conn && conn.open) {
+        if (failed) throw failed;
+        if (remotePaused) {
+          await Promise.all(inflight);
+          if (failed) throw failed;
+          if (!remotePaused) continue;
+          p.update(done / total, `⏸ ${done}/${total} sent. Waiting: tap “Save to Photos” on the iPhone to continue · iPhone मा Save थिच्नुहोस्`);
+          await waitForResume();
+          continue;
+        }
+        if (inflight.size >= MAX_INFLIGHT || (inflight.size && inflightBytes >= MAX_INFLIGHT_BYTES)) {
+          await Promise.race(inflight);
+          continue;
+        }
         const file = sendQueue[0];
+        total = Math.max(total, n + sendQueue.length);
         n++;
         const g = fileGroup.get(file);
         if (g) renderGroup(g, true);
-        let res;
+        let ackP;
+        const base = bytesOut;
         try {
-          res = await sendFile(file, (frac) => p.update((n - 1 + frac) / Math.max(total, n),
-            `Sending ${n}/${Math.max(total, n)}: ${file.name} (${fmtBytes(file.size)})`));
+          ackP = (await sendFile(file, (frac) => {
+            bytesOut = base + frac * file.size;
+            p.update((n - 1 + frac) / total,
+              () => `Sending ${n}/${total}: ${file.name} (${fmtBytes(file.size)})${speed()}`);
+          })).ack;
         } catch (e) {
           if (e && e.unreadable) { // e.g. OneDrive "online-only" file: skip it, keep going
             sendQueue.shift();
+            done++;
             if (g) { g.skipped++; renderGroup(g, true); }
             note(`⚠️ Skipped ${file.name}: Windows could not read it (if it's in OneDrive, right‑click the folder → “Always keep on this device”).`, true);
             continue;
@@ -431,50 +483,69 @@
           throw e;
         }
         sendQueue.shift();
-        if (g) { g.sent++; renderGroup(g, true); }
-        if (res.hold && sendQueue.length) {
-          p.update(n / total, `⏸ ${n}/${total} sent. Waiting: tap “Save to Photos” on the iPhone to continue · iPhone मा Save थिच्नुहोस्`);
-          await waitForResume();
-        }
+        bytesOut = base + file.size;
+        unacked.push(file);
+        inflightBytes += file.size;
+        const pr = ackP.then((res) => {
+          inflight.delete(pr);
+          inflightBytes -= file.size;
+          if (!res || !res.ok) { failed = failed || new Error('no confirmation from receiver'); return; }
+          const i = unacked.indexOf(file); if (i >= 0) unacked.splice(i, 1);
+          done++;
+          if (g) { g.sent++; renderGroup(g, !!sendQueue.length); }
+          if (res.hold) remotePaused = true;
+        });
+        inflight.add(pr);
       }
-      if (!sendQueue.length) p.done(`✅ Sent ${total} file(s) · ${total} वटा पठाइयो`, '#22c55e');
-      else p.done(`⚠️ Stopped – connection lost. ${sendQueue.length} file(s) will resume after reconnecting.`, '#f59e0b');
+      await Promise.all(inflight);
+      if (failed) throw failed;
+      if (!sendQueue.length && !unacked.length) {
+        const sec = Math.max(0.001, (Date.now() - t0) / 1000);
+        p.done(`✅ Sent ${total} file(s) · ${total} वटा पठाइयो (${fmtBytes(bytesOut)} in ${sec.toFixed(1)} s · ${fmtBytes(bytesOut / sec)}/s)`, '#22c55e');
+      } else p.done(`⚠️ Stopped – connection lost. ${sendQueue.length + unacked.length} file(s) will resume after reconnecting.`, '#f59e0b');
     } catch (e) {
       console.error(e);
       p.done('⚠️ Send failed: ' + (e && e.message ? e.message : e) + ' – reconnect and it will resume.', '#ef4444');
     } finally {
+      // anything not confirmed goes back to the front of the queue
+      if (unacked.length) sendQueue.unshift(...unacked);
       sending = false;
+      if (failed && conn && conn.open && sendQueue.length) setTimeout(pumpQueue, 500);
     }
   }
 
   async function sendFile(file, onProgress) {
     const c = conn;
     const id = Math.random().toString(36).slice(2);
+    const CH = chunkSize();
     c.send(JSON.stringify({ t: 'meta', id, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
     let sent = 0;
+    const read = (off) => file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer();
+    let next = file.size ? read(0) : null;
     for (let off = 0; off < file.size; off += READ_SLICE) {
       let buf;
-      try { buf = await file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer(); }
+      try { buf = await next; }
       catch (err) {
         c.send(JSON.stringify({ t: 'abort', id }));
         const e2 = new Error('cannot read ' + file.name); e2.unreadable = true; throw e2;
       }
-      for (let i = 0; i < buf.byteLength; i += CHUNK) {
+      // read the next piece from disk while this one goes over Wi‑Fi
+      next = off + READ_SLICE < file.size ? read(off + READ_SLICE) : null;
+      if (next) next.catch(() => {});
+      for (let i = 0; i < buf.byteLength; i += CH) {
         if (!c.open) throw new Error('connection closed');
         await waitForDrain();
-        c.send(buf.slice(i, Math.min(buf.byteLength, i + CHUNK)));
-        sent += Math.min(CHUNK, buf.byteLength - i);
+        c.send(buf.slice(i, Math.min(buf.byteLength, i + CH)));
+        sent += Math.min(CH, buf.byteLength - i);
         onProgress(file.size ? sent / file.size : 1);
       }
     }
-    // wait for receiver to confirm it has the whole file
+    // don't wait here: the next photo starts right away, the confirmation arrives later
     const ack = new Promise((res) => pendingAcks.set(id, res));
     c.send(JSON.stringify({ t: 'end', id }));
-    const res = await Promise.race([ack, sleep(120000).then(() => null)]);
-    pendingAcks.delete(id);
-    if (!res || !res.ok) throw new Error('no confirmation from receiver');
     onProgress(1);
-    return res;
+    // wrapped in an object so `await sendFile()` doesn't wait for the confirmation
+    return { ack: Promise.race([ack, sleep(180000).then(() => null)]).then((r) => { pendingAcks.delete(id); return r; }) };
   }
 
   // Sender: wait until the receiver has saved what it holds (or the connection drops)
@@ -523,6 +594,7 @@
         const r = pendingAcks.get(msg.id);
         if (r) r(msg);
       } else if (msg.t === 'resume') {
+        remotePaused = false;
         if (resumeWaiter) { const w = resumeWaiter; resumeWaiter = null; w(); }
       }
       return;
@@ -533,8 +605,9 @@
     if (!ab) { if (d instanceof Blob) { incoming.chunks.push(d); incoming.got += d.size; } return; }
     incoming.chunks.push(ab);
     incoming.got += ab.byteLength;
-    incoming.prog.update(incoming.meta.size ? incoming.got / incoming.meta.size : 1,
-      `Receiving ${incoming.meta.name}: ${fmtBytes(incoming.got)} / ${fmtBytes(incoming.meta.size)}`);
+    const inc = incoming;
+    inc.prog.update(inc.meta.size ? inc.got / inc.meta.size : 1,
+      () => `Receiving ${inc.meta.name}: ${fmtBytes(inc.got)} / ${fmtBytes(inc.meta.size)}`);
   }
 
   function addReceived(file) {
