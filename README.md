@@ -31,3 +31,9 @@ python -m http.server 8080
 - Keep both pages open and the iPhone screen on during the transfer.
 - “Could not connect”: put both devices on the same Wi‑Fi (not guest Wi‑Fi, no VPN), then retry.
 - If saving many photos at once fails on an old iPhone, tap the photos one by one.
+
+## Big transfers (e.g. 20 GB)
+Safari on iPhone keeps received photos in memory until you save them. To avoid crashing,
+the iPhone pauses the laptop after about 40 photos / 400 MB. Tap **Save to Photos → Save Images**
+and the transfer continues automatically. Make sure the iPhone has enough free storage.
+Very large single videos (over ~1 GB) may still crash Safari; send those with a cable instead.

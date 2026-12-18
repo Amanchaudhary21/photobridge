@@ -52,3 +52,5 @@ button.ghost { background: transparent; border: 1px solid #475569; color: #cbd5e
 }
 footer { text-align: center; color: #64748b; font-size: 12px; padding: 10px 16px 30px; line-height: 1.6; }
 .err { color: #f87171; }
+.pausednote { background: #422006; color: #fde68a; border-radius: 10px; padding: 10px 12px; font-size: 14px; line-height: 1.5; margin-bottom: 10px; }
+.tile.done { opacity: .55; cursor: default; }

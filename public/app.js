@@ -10,7 +10,11 @@
   const CHUNK = 16 * 1024;          // safe DataChannel message size for Safari + Chrome
   const READ_SLICE = 1024 * 1024;   // read files from disk 1 MB at a time
   const HIGH_WATER = 1024 * 1024;   // pause sending while >1 MB is queued in the channel
-  const SHARE_BATCH = 20;           // how many files to hand the iOS share sheet at once
+  const SHARE_BATCH = 40;           // how many files to hand the iOS share sheet at once
+  // Received files live in memory until saved. Safari on iPhone crashes if a tab holds too
+  // much, so the receiver pauses the sender once this many bytes are waiting to be saved.
+  const MOBILE_BUDGET = 400 * 1024 * 1024;
+  const DESKTOP_BUDGET = 1536 * 1024 * 1024;
 
   const PEER_OPTS = {
     debug: 1,
@@ -44,7 +48,7 @@
     pairstatus: $('pairstatus'), joinform: $('joinform'), joincode: $('joincode'),
     conntext: $('conntext'), disconnect: $('disconnect'), filepick: $('filepick'),
     sendprogress: $('sendprogress'), recvprogress: $('recvprogress'), gallery: $('gallery'),
-    rcount: $('rcount'), saveall: $('saveall'), saveallWrap: $('saveall-wrap'), dropzone: $('dropzone'),
+    rcount: $('rcount'), paused: $('paused'), saveall: $('saveall'), saveallWrap: $('saveall-wrap'), dropzone: $('dropzone'),
   };
 
   let peer = null;
@@ -55,6 +59,9 @@
   const sendQueue = [];
   const received = [];          // { file: File, url, saved }
   let wakeLock = null;
+  let heldBytes = 0;            // bytes received but not yet saved (still in memory)
+  let pausedSender = false;     // we asked the sender to wait until we save
+  let resumeWaiter = null;      // sender side: resolves when receiver says resume
 
   // ---------- helpers ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -306,9 +313,13 @@
       while (sendQueue.length && conn && conn.open) {
         const file = sendQueue[0];
         n++;
-        await sendFile(file, (frac) => p.update((n - 1 + frac) / total,
+        const res = await sendFile(file, (frac) => p.update((n - 1 + frac) / total,
           `Sending ${n}/${total}: ${file.name} (${fmtBytes(file.size)})`));
         sendQueue.shift();
+        if (res.hold && sendQueue.length) {
+          p.update(n / total, `⏸ ${n}/${total} sent. Waiting: tap “Save to Photos” on the iPhone to continue · iPhone मा Save थिच्नुहोस्`);
+          await waitForResume();
+        }
       }
       if (!sendQueue.length) p.done(`✅ Sent ${total} file(s) · ${total} वटा पठाइयो`, '#22c55e');
       else p.done(`⚠️ Stopped – connection lost. ${sendQueue.length} file(s) will resume after reconnecting.`, '#f59e0b');
@@ -338,10 +349,26 @@
     // wait for receiver to confirm it has the whole file
     const ack = new Promise((res) => pendingAcks.set(id, res));
     c.send(JSON.stringify({ t: 'end', id }));
-    const ok = await Promise.race([ack, sleep(120000).then(() => false)]);
+    const res = await Promise.race([ack, sleep(120000).then(() => null)]);
     pendingAcks.delete(id);
-    if (!ok) throw new Error('no confirmation from receiver');
+    if (!res || !res.ok) throw new Error('no confirmation from receiver');
     onProgress(1);
+    return res;
+  }
+
+  // Sender: wait until the receiver has saved what it holds (or the connection drops)
+  function waitForResume() {
+    return new Promise((res) => {
+      const c = conn;
+      const finish = () => { clearInterval(iv); resumeWaiter = null; res(); };
+      const iv = setInterval(() => { if (!c || !c.open) finish(); }, 500);
+      resumeWaiter = finish;
+    });
+  }
+
+  function needPause() {
+    const unsavedCount = received.filter((r) => !r.saved).length;
+    return heldBytes >= (isMobile ? MOBILE_BUDGET : DESKTOP_BUDGET) || (isMobile && unsavedCount >= SHARE_BATCH);
   }
 
   // ---------- receiving ----------
@@ -366,10 +393,14 @@
         }
         const file = new File(chunks, meta.name, { type: meta.type, lastModified: meta.lastModified || Date.now() });
         addReceived(file);
-        conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: true }));
+        const hold = needPause();
+        if (hold) { pausedSender = true; updateSaveAllLabel(); }
+        conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: true, hold }));
       } else if (msg.t === 'ack') {
         const r = pendingAcks.get(msg.id);
-        if (r) r(!!msg.ok);
+        if (r) r(msg);
+      } else if (msg.t === 'resume') {
+        if (resumeWaiter) { const w = resumeWaiter; resumeWaiter = null; w(); }
       }
       return;
     }
@@ -384,9 +415,9 @@
   }
 
   function addReceived(file) {
-    const item = { file, url: URL.createObjectURL(file), saved: false };
+    const item = { file, url: URL.createObjectURL(file), saved: false, size: file.size, name: file.name };
     received.push(item);
-    el.rcount.textContent = received.length;
+    heldBytes += file.size;
     el.saveallWrap.classList.remove('hidden');
     updateSaveAllLabel();
 
@@ -406,7 +437,7 @@
       img.onerror = fallback;
       tile.appendChild(img);
     }
-    tile.addEventListener('click', () => saveItems([item], tile));
+    tile.addEventListener('click', () => { if (!item.saved) saveItems([item]); });
     item.tile = tile;
     el.gallery.prepend(tile);
   }
@@ -419,15 +450,28 @@
     for (const it of items) {
       if (it.saved) continue;
       it.saved = true;
-      const b = document.createElement('span');
-      b.className = 'saved'; b.textContent = '✓';
-      it.tile && it.tile.appendChild(b);
+      // free the memory: the photo is now in Photos / Downloads
+      heldBytes -= it.size;
+      const url = it.url;
+      it.file = null; it.url = null;
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      if (it.tile) {
+        it.tile.classList.add('done');
+        it.tile.innerHTML = `<div class="fallback">✓ ${escapeHtml(it.name)}</div>`;
+      }
     }
     updateSaveAllLabel();
+    if (pausedSender && !needPause() && conn && conn.open) {
+      pausedSender = false;
+      conn.send(JSON.stringify({ t: 'resume' }));
+    }
   }
 
   function updateSaveAllLabel() {
     const unsaved = received.filter((r) => !r.saved).length;
+    const savedCount = received.length - unsaved;
+    el.rcount.textContent = received.length + (savedCount ? ` (${savedCount} saved)` : '');
+    el.paused.classList.toggle('hidden', !pausedSender);
     if (!isMobile) {
       el.saveall.textContent = unsaved ? `⬇️ Download all (${unsaved}) · सबै डाउनलोड गर्नुहोस्` : '✅ All downloaded';
     } else if (unsaved > SHARE_BATCH) {
