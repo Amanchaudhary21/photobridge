@@ -96,3 +96,22 @@ button.danger { border-color: #ef4444; color: #fca5a5; }
 .grow .gbar { flex-basis: 100%; height: 6px; background: #334155; border-radius: 4px; overflow: hidden; margin: 2px 0 0 34px; }
 .grow .gbar > div { height: 100%; background: #3b82f6; width: 0; transition: width .2s; }
 .grow.active .ginfo { color: #bfdbfe; }
+/* sending panel: FILE and FOLDER clearly apart */
+.spanel { display: grid; gap: 10px; margin: 6px 0 10px; }
+.sprow { border-radius: 12px; padding: 10px 12px; border: 2px solid; }
+.sp-file { background: #0c1a33; border-color: #3b82f6; }
+.sp-folder { background: #1f1633; border-color: #a855f7; }
+.sphead { display: flex; align-items: center; gap: 10px; }
+.sptag { font-size: 12px; font-weight: 800; letter-spacing: .06em; padding: 3px 8px; border-radius: 6px; flex: none; color: #fff; }
+.sp-file .sptag { background: #2563eb; }
+.sp-folder .sptag { background: #9333ea; }
+.spname { font-weight: 700; color: #f1f5f9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.sppct { font-size: 22px; font-weight: 800; color: #fff; flex: none; }
+.spbar { height: 12px; background: #334155; border-radius: 6px; overflow: hidden; margin: 8px 0 4px; }
+.spbar > div { height: 100%; width: 0; transition: width .2s; }
+.sp-file .spbar > div { background: #3b82f6; }
+.sp-folder .spbar > div { background: #a855f7; }
+.spsub { font-size: 13px; color: #94a3b8; }
+.spfoot { font-size: 13px; color: #cbd5e1; padding-left: 2px; }
+.spmsg { font-size: 14px; color: #e2e8f0; border-left: 4px solid #3b82f6; padding: 8px 10px; background: #0f172a; border-radius: 8px; }
+.grow .gbar > div { background: #a855f7; }

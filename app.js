@@ -115,6 +115,51 @@
     };
   }
 
+  // Sending panel: one clear box for the FILE and one for the FOLDER, each with its own bar
+  function sendPanel(container) {
+    const wrap = document.createElement('div');
+    wrap.className = 'spanel';
+    wrap.innerHTML =
+      '<div class="sprow sp-file"><div class="sphead"><span class="sptag">📄 FILE</span><span class="spname"></span><span class="sppct"></span></div>' +
+      '<div class="spbar"><div></div></div><div class="spsub"></div></div>' +
+      '<div class="sprow sp-folder"><div class="sphead"><span class="sptag">📁 FOLDER</span><span class="spname"></span><span class="sppct"></span></div>' +
+      '<div class="spbar"><div></div></div><div class="spsub"></div></div>' +
+      '<div class="spfoot"></div><div class="spmsg hidden"></div>';
+    container.prepend(wrap);
+    const q = (sel) => wrap.querySelector(sel);
+    const rows = { file: q('.sp-file'), folder: q('.sp-folder') };
+    const foot = q('.spfoot'), msg = q('.spmsg');
+    let last = 0;
+    const setRow = (row, d) => {
+      row.classList.toggle('hidden', !d);
+      if (!d) return;
+      row.querySelector('.spname').textContent = d.name;
+      row.querySelector('.sppct').textContent = Math.min(100, d.pct).toFixed(0) + '%';
+      row.querySelector('.spbar > div').style.width = Math.min(100, d.pct).toFixed(1) + '%';
+      row.querySelector('.spsub').textContent = d.txt;
+    };
+    const showMsg = (t, color) => {
+      rows.file.classList.add('hidden'); rows.folder.classList.add('hidden'); foot.classList.add('hidden');
+      msg.classList.remove('hidden'); msg.textContent = t;
+      msg.style.borderColor = color || '#3b82f6';
+    };
+    return {
+      update(frac, t, force) {
+        const now = Date.now();
+        if (!force && frac < 1 && now - last < 120) return;
+        last = now;
+        const d = typeof t === 'function' ? t() : t;
+        if (!d) return;
+        if (typeof d === 'string') { showMsg(d); return; }
+        msg.classList.add('hidden'); foot.classList.remove('hidden');
+        setRow(rows.file, d.file); setRow(rows.folder, d.folder);
+        foot.textContent = d.foot || '';
+      },
+      done(t, color) { showMsg(t, color); },
+      remove() { wrap.remove(); },
+    };
+  }
+
   // ---------- QR ----------
   function shareUrl(code) {
     // The QR only opens the website. For security the iPhone must still type the code.
@@ -593,7 +638,7 @@
     const c = conn;
     await Promise.race([haveReady, sleep(3000)]);
     let n = 0, done = 0;
-    const p = progressBlock(el.sendprogress, '');
+    const p = sendPanel(el.sendprogress);
     const unacked = [];            // sent, waiting for the other device's confirmation
     const inflight = new Set();
     let inflightBytes = 0, failed = null;
@@ -641,9 +686,11 @@
             if (g) g.curBytes = frac * file.size;
             p.update(frac, () => {
               if (g) updateGroupProgress(g);
-              return `File: ${file.name} — ${(frac * 100).toFixed(0)}% · ${fmtBytes(frac * file.size)} of ${fmtBytes(file.size)}${speed()}` +
-                (g ? `\nFolder: ${g.label.replace(/^📁 /, '')} — ${groupPct(g).toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} photos done` : '') +
-                `\nAll: ${left} more file${left === 1 ? '' : 's'} waiting after this one`;
+              return {
+                file: { name: file.name, pct: frac * 100, txt: `${fmtBytes(frac * file.size)} of ${fmtBytes(file.size)}` },
+                folder: g ? { name: g.label.replace(/^📁 /, ''), pct: groupPct(g), txt: `${groupDoneCount(g)} of ${g.total} photos done` } : null,
+                foot: `⚡ Speed ${speed().replace(' · ', '') || '…'}   ·   ${left} more file${left === 1 ? '' : 's'} waiting`,
+              };
             });
           })).ack;
         } catch (e) {
