@@ -58,7 +58,8 @@
   let peer = null;
   let myCode = null;
   let conn = null;
-  let lastJoinCode = null;      // set when *we* initiated the connection (for auto-reconnect)
+  let lastJoinCode = null;
+  let connCode = null;          // the 6-digit code of the current connection (shown in the top bar)      // set when *we* initiated the connection (for auto-reconnect)
   let sending = false;
   const sendQueue = [];
   const received = [];          // { file: File, url, saved }
@@ -150,6 +151,7 @@
     peer.on('connection', (c) => {
       // the other device connected to us
       lastJoinCode = null;
+      connCode = myCode;
       attachConnection(c);
     });
 
@@ -178,6 +180,7 @@
     if (!peer || peer.disconnected) { setStatus('Not ready yet, try again in a second', true); return; }
     if (code === myCode) { setStatus('That is this device\'s own code. Enter the code shown on the OTHER device.', true); return; }
     lastJoinCode = code;
+    connCode = code;
     setStatus('Connecting to ' + code + '… · जोडिँदै');
     const c = peer.connect(PREFIX + code, { reliable: true, serialization: 'raw' });
     attachConnection(c);
@@ -205,7 +208,10 @@
     setStatus('Connected');
     el.pair.classList.add('hidden');
     el.connected.classList.remove('hidden');
-    el.conntext.textContent = 'Connected · जोडियो ✓';
+    el.conntext.textContent = `Connected ✓ · Code ${connCode || ''}`;
+    remoteDone = new Set(); remotePartial = null;
+    haveReady = new Promise((r) => { haveResolve = r; });
+    try { sendHave(conn); } catch (e) { console.warn('have failed', e); }
     // Make sure the data channel signals when it drains
     if (conn.dataChannel) conn.dataChannel.bufferedAmountLowThreshold = LOW_WATER;
     remotePaused = false;
@@ -215,13 +221,16 @@
 
   function onDisconnected() {
     conn = null;
-    sending = false;
+    // photos waiting for a confirmation won't get one now: let the sender stop right away
+    for (const r of pendingAcks.values()) r(null);
+    pendingAcks.clear();
+    if (resumeWaiter) { const w = resumeWaiter; resumeWaiter = null; w(); }
     el.connected.classList.add('hidden');
     el.pair.classList.remove('hidden');
-    if (received.length) {
-      // keep showing what we already got
+    if (received.length || sendQueue.length || document.querySelector('#groups .grow')) {
+      // keep showing what we already got / what is still to send
       el.connected.classList.remove('hidden');
-      el.conntext.textContent = 'Disconnected · छुट्यो – reconnect below';
+      el.conntext.textContent = `Disconnected · Type code ${connCode || ''} again to continue where it stopped`;
     }
     setStatus('Disconnected. Type the code again to reconnect.', true);
     lastJoinCode = null; // never reconnect by itself: the code must be typed again
@@ -260,8 +269,9 @@
     const list = Array.from(files).filter((f) => f && f.size >= 0 && f.name);
     if (!list.length) return;
     sendQueue.push(...list);
-    // one status row per folder: ⏳ waiting → 📤 sending x/y → ✅ sent
-    const g = { label: label || 'Photos', total: list.length, sent: 0, skipped: 0, bytes: list.reduce((a, b) => a + b.size, 0), row: document.createElement('div') };
+    // one status row per folder: ⏳ waiting → 📤 sending x/y → ✅ sent (or ⏭ skipped)
+    const g = { label: label || 'Photos', total: list.length, sent: 0, skipped: 0, userSkipped: 0, removed: [],
+      bytes: list.reduce((a, b) => a + b.size, 0), row: document.createElement('div') };
     g.row.className = 'grow';
     document.getElementById('groups').appendChild(g.row);
     for (const f of list) fileGroup.set(f, g);
@@ -269,18 +279,65 @@
     pumpQueue();
   }
   const fileGroup = new WeakMap();
-  function renderGroup(g, active) {
-    const done = g.sent + g.skipped >= g.total;
-    const icon = done ? '✅' : active ? '📤' : '⏳';
-    const state = done ? (g.skipped ? `sent (${g.skipped} skipped) · पठाइयो` : 'sent · पठाइयो')
-      : g.sent ? `sending… ${g.sent}/${g.total} · पठाउँदै` : (active ? 'sending… · पठाउँदै' : 'waiting · पर्खँदै');
-    g.row.classList.toggle('done', done);
-    g.row.classList.toggle('active', !!active && !done);
+  let activeGroup = null;   // the folder whose photo is being sent right now
+  let currentFile = null;   // the photo being sent right now (can't be pulled out of the queue)
+
+  // ⏭ Skip: take this folder's photos that haven't started yet out of the queue
+  function skipGroup(g) {
+    const keep = [];
+    for (const f of sendQueue) {
+      if (fileGroup.get(f) === g && f !== currentFile) g.removed.push(f); else keep.push(f);
+    }
+    g.userSkipped = g.removed.length;
+    sendQueue.splice(0, sendQueue.length, ...keep);
+    renderGroup(g);
+  }
+  // ↩ Send it after all: put the skipped photos back at the end of the queue
+  function unskipGroup(g) {
+    sendQueue.push(...g.removed);
+    g.removed = []; g.userSkipped = 0;
+    renderGroup(g);
+    pumpQueue();
+  }
+  // ⬆ Send first: move this folder's photos to the front (after the photo that is sending now)
+  function sendGroupFirst(g) {
+    const cur = sendQueue[0] === currentFile ? [currentFile] : [];
+    const rest = sendQueue.slice(cur.length);
+    const mine = rest.filter((f) => fileGroup.get(f) === g);
+    const others = rest.filter((f) => fileGroup.get(f) !== g);
+    sendQueue.splice(0, sendQueue.length, ...cur, ...mine, ...others);
+    // show the folders in the order they will be sent
+    const box = document.getElementById('groups');
+    const firstWaiting = [...box.children].find((r) => !r.classList.contains('done') && !r.classList.contains('active'));
+    if (firstWaiting && firstWaiting !== g.row) box.insertBefore(g.row, firstWaiting);
+    renderGroup(g);
+  }
+
+  function renderGroup(g) {
+    const active = g === activeGroup && sending;
+    const finished = g.sent + g.skipped + g.userSkipped >= g.total;
+    const skippedByYou = g.userSkipped > 0;
+    let icon, state;
+    if (finished && skippedByYou) { icon = '⏭'; state = g.sent ? `Skipped (${g.sent} of ${g.total} were sent)` : 'Skipped'; }
+    else if (finished) { icon = '✅'; state = g.skipped ? `Sent (${g.skipped} could not be read)` : 'Sent'; }
+    else if (active || g.sent) { icon = '📤'; state = `Sending: ${g.sent} of ${g.total} done`; }
+    else { icon = '⏳'; state = 'Waiting'; }
+    g.row.classList.toggle('done', finished && !skippedByYou);
+    g.row.classList.toggle('skipped', finished && skippedByYou);
+    g.row.classList.toggle('active', active && !finished);
     g.row.innerHTML = '';
     const box = document.createElement('span'); box.className = 'gbox'; box.textContent = icon;
-    const name = document.createElement('span'); name.className = 'gname'; name.textContent = `${g.label.replace(/^📁 /, '📁 ')}`;
+    const name = document.createElement('span'); name.className = 'gname'; name.textContent = g.label;
     const info = document.createElement('span'); info.className = 'ginfo'; info.textContent = `${g.total} photos · ${fmtBytes(g.bytes)} — ${state}`;
-    g.row.append(box, name, info);
+    const btns = document.createElement('span'); btns.className = 'gbtns';
+    const mk = (txt, title, fn) => { const b = document.createElement('button'); b.className = 'mini'; b.textContent = txt; b.title = title; b.addEventListener('click', fn); btns.appendChild(b); };
+    if (!finished) {
+      if (!active) mk('⬆ Send first', 'Send this folder before the others', () => sendGroupFirst(g));
+      mk('⏭ Skip', 'Do not send the rest of this folder', () => skipGroup(g));
+    } else if (g.removed.length) {
+      mk('↩ Send it', 'Send the skipped photos after the others', () => unskipGroup(g));
+    }
+    g.row.append(box, name, info, btns);
   }
   function note(text, isErr) {
     const d = document.createElement('div');
@@ -429,29 +486,51 @@
     return max && max >= BIG_CHUNK ? BIG_CHUNK : CHUNK;
   }
 
+  // Same photo on both sides = same name + size + date. Used to continue after a disconnect.
+  function keyOf(name, size, lastModified) {
+    const str = name + '|' + size + '|' + (lastModified || 0);
+    let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+  const fileKey = (f) => keyOf(f.name, f.size, f.lastModified);
+
+  // What the other device already has (it tells us right after connecting)
+  let remoteDone = new Set();
+  let remotePartial = null;   // { key, got } – a photo that was cut off halfway
+  let haveReady = Promise.resolve();
+  let haveResolve = null;
+
   async function pumpQueue() {
     if (sending || !conn || !conn.open || !sendQueue.length) return;
     sending = true;
-    let total = sendQueue.length;
+    const c = conn;
+    await Promise.race([haveReady, sleep(3000)]);
     let n = 0, done = 0;
     const p = progressBlock(el.sendprogress, '');
-    const unacked = [];            // sent, waiting for the iPhone's confirmation
+    const unacked = [];            // sent, waiting for the other device's confirmation
     const inflight = new Set();
     let inflightBytes = 0, failed = null;
     const t0 = Date.now();
-    let bytesOut = 0;
+    let bytesOut = 0, already = 0;
     const speed = () => {
       const sec = (Date.now() - t0) / 1000;
       return sec > 0.5 ? ` · ${fmtBytes(bytesOut / sec)}/s` : '';
     };
+    const alive = () => conn === c && c.open;
     try {
-      while (sendQueue.length && conn && conn.open) {
+      while (sendQueue.length && alive()) {
         if (failed) throw failed;
         if (remotePaused) {
           await Promise.all(inflight);
           if (failed) throw failed;
           if (!remotePaused) continue;
-          p.update(done / total, `⏸ ${done}/${total} sent. Waiting: tap the green Save button on the other device to continue · अर्को डिभाइसमा Save थिच्नुहोस्`, true);
+          p.update(0, `⏸ Paused – press the green Save button on the other device to continue`, true);
           await waitForResume();
           continue;
         }
@@ -460,39 +539,45 @@
           continue;
         }
         const file = sendQueue[0];
-        total = Math.max(total, n + sendQueue.length);
-        n++;
         const g = fileGroup.get(file);
-        if (g) renderGroup(g, true);
+        // the other device already got this one before the disconnect: don't send it again
+        if (remoteDone.has(fileKey(file))) {
+          sendQueue.shift(); already++; done++;
+          if (g) { g.sent++; renderGroup(g); }
+          continue;
+        }
+        n++;
+        currentFile = file;
+        if (activeGroup !== g) { const old = activeGroup; activeGroup = g; if (old) renderGroup(old); }
+        if (g) renderGroup(g);
         let ackP;
         const base = bytesOut;
         try {
-          ackP = (await sendFile(file, (frac) => {
-            bytesOut = base + frac * file.size;
-            p.update((n - 1 + frac) / total,
-              () => `Sending ${n}/${total}: ${file.name} (${fmtBytes(file.size)})${speed()}`);
+          ackP = (await sendFile(c, file, (frac, fromByte) => {
+            bytesOut = base + frac * file.size - fromByte;
+            const left = sendQueue.length - 1;
+            p.update(frac, () => `Sending ${file.name} — ${fmtBytes(frac * file.size)} of ${fmtBytes(file.size)}${speed()} · ${left} file${left === 1 ? '' : 's'} left`);
           })).ack;
         } catch (e) {
           if (e && e.unreadable) { // e.g. OneDrive "online-only" file: skip it, keep going
             sendQueue.shift();
             done++;
-            if (g) { g.skipped++; renderGroup(g, true); }
+            if (g) { g.skipped++; renderGroup(g); }
             note(`⚠️ Skipped ${file.name}: Windows could not read it (if it's in OneDrive, right‑click the folder → “Always keep on this device”).`, true);
             continue;
           }
           throw e;
-        }
+        } finally { currentFile = null; }
         sendQueue.shift();
-        bytesOut = base + file.size;
         unacked.push(file);
         inflightBytes += file.size;
         const pr = ackP.then((res) => {
           inflight.delete(pr);
           inflightBytes -= file.size;
-          if (!res || !res.ok) { failed = failed || new Error('no confirmation from receiver'); return; }
+          if (!res || !res.ok) { failed = failed || new Error(alive() ? 'the other device did not confirm a photo' : 'connection closed'); return; }
           const i = unacked.indexOf(file); if (i >= 0) unacked.splice(i, 1);
           done++;
-          if (g) { g.sent++; renderGroup(g, !!sendQueue.length); }
+          if (g) { g.sent++; renderGroup(g); }
           if (res.hold) remotePaused = true;
         });
         inflight.add(pr);
@@ -501,28 +586,38 @@
       if (failed) throw failed;
       if (!sendQueue.length && !unacked.length) {
         const sec = Math.max(0.001, (Date.now() - t0) / 1000);
-        p.done(`✅ Sent ${total} file(s) · ${total} वटा पठाइयो (${fmtBytes(bytesOut)} in ${sec.toFixed(1)} s · ${fmtBytes(bytesOut / sec)}/s)`, '#22c55e');
-      } else p.done(`⚠️ Stopped – connection lost. ${sendQueue.length + unacked.length} file(s) will resume after reconnecting.`, '#f59e0b');
+        p.done(`✅ Done – ${done} file(s) sent (${fmtBytes(bytesOut)} in ${sec.toFixed(0)} s · ${fmtBytes(bytesOut / sec)}/s)` +
+          (already ? ` · ${already} were already on the other device` : ''), '#22c55e');
+      } else throw new Error('connection closed');
     } catch (e) {
-      console.error(e);
-      p.done('⚠️ Send failed: ' + (e && e.message ? e.message : e) + ' – reconnect and it will resume.', '#ef4444');
+      if (!alive()) {
+        p.done(`⚠️ Connection lost – ${sendQueue.length + unacked.length} file(s) left. Type the code ${myCode} on the other device again: it continues from where it stopped.`, '#f59e0b');
+      } else {
+        console.error(e);
+        p.done('⚠️ ' + (e && e.message ? e.message : e) + ' – trying again…', '#ef4444');
+      }
     } finally {
       // anything not confirmed goes back to the front of the queue
       if (unacked.length) sendQueue.unshift(...unacked);
       sending = false;
-      if (failed && conn && conn.open && sendQueue.length) setTimeout(pumpQueue, 500);
+      const g = activeGroup; activeGroup = null; if (g) renderGroup(g);
+      if (conn && conn.open && sendQueue.length) setTimeout(pumpQueue, 500);
     }
   }
 
-  async function sendFile(file, onProgress) {
-    const c = conn;
+  async function sendFile(c, file, onProgress) {
     const id = Math.random().toString(36).slice(2);
     const CH = chunkSize();
-    c.send(JSON.stringify({ t: 'meta', id, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
-    let sent = 0;
+    const key = fileKey(file);
+    // continue a photo that was cut off halfway (e.g. a big video)
+    let from = 0;
+    if (remotePartial && remotePartial.key === key && remotePartial.got > 0 && remotePartial.got < file.size) from = remotePartial.got;
+    remotePartial = null;
+    c.send(JSON.stringify({ t: 'meta', id, key, from, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
+    let sent = from;
     const read = (off) => file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer();
-    let next = file.size ? read(0) : null;
-    for (let off = 0; off < file.size; off += READ_SLICE) {
+    let next = from < file.size ? read(from) : null;
+    for (let off = from; off < file.size; off += READ_SLICE) {
       let buf;
       try { buf = await next; }
       catch (err) {
@@ -533,17 +628,17 @@
       next = off + READ_SLICE < file.size ? read(off + READ_SLICE) : null;
       if (next) next.catch(() => {});
       for (let i = 0; i < buf.byteLength; i += CH) {
-        if (!c.open) throw new Error('connection closed');
+        if (!c.open || conn !== c) throw new Error('connection closed');
         await waitForDrain();
         c.send(buf.slice(i, Math.min(buf.byteLength, i + CH)));
         sent += Math.min(CH, buf.byteLength - i);
-        onProgress(file.size ? sent / file.size : 1);
+        onProgress(file.size ? sent / file.size : 1, from);
       }
     }
     // don't wait here: the next photo starts right away, the confirmation arrives later
     const ack = new Promise((res) => pendingAcks.set(id, res));
     c.send(JSON.stringify({ t: 'end', id }));
-    onProgress(1);
+    onProgress(1, from);
     // wrapped in an object so `await sendFile()` doesn't wait for the confirmation
     return { ack: Promise.race([ack, sleep(180000).then(() => null)]).then((r) => { pendingAcks.delete(id); return r; }) };
   }
@@ -571,8 +666,14 @@
       let msg;
       try { msg = JSON.parse(d); } catch (_) { return; }
       if (msg.t === 'meta') {
-        incoming = { meta: msg, chunks: [], got: 0,
-          prog: progressBlock(el.recvprogress, `Receiving ${msg.name} (${fmtBytes(msg.size)})…`) };
+        if (msg.from > 0 && incoming && incoming.meta.key === msg.key && incoming.got === msg.from) {
+          incoming.meta = msg; // continue the photo that was cut off
+        } else {
+          if (incoming) incoming.prog.remove();
+          incoming = { meta: msg, chunks: [], got: 0,
+            prog: progressBlock(el.recvprogress, `Receiving ${msg.name} (${fmtBytes(msg.size)})…`) };
+          if (msg.from > 0) incoming.got = -1; // can't continue: makes the size check fail → sent again
+        }
         if (msg.size === 0) incoming.prog.update(1);
       } else if (msg.t === 'abort') {
         if (incoming && incoming.meta.id === msg.id) { incoming.prog.remove(); incoming = null; }
@@ -587,12 +688,17 @@
         }
         const file = new File(chunks, meta.name, { type: meta.type, lastModified: meta.lastModified || Date.now() });
         addReceived(file);
+        if (meta.key) rememberDone(meta.key);
         const hold = needPause();
         if (hold) { pausedSender = true; updateSaveAllLabel(); }
         conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: true, hold }));
       } else if (msg.t === 'ack') {
         const r = pendingAcks.get(msg.id);
         if (r) r(msg);
+      } else if (msg.t === 'have') {
+        for (const k of msg.done || []) remoteDone.add(k);
+        if (msg.partial) remotePartial = msg.partial;
+        if (msg.last && haveResolve) { haveResolve(); haveResolve = null; }
       } else if (msg.t === 'resume') {
         remotePaused = false;
         if (resumeWaiter) { const w = resumeWaiter; resumeWaiter = null; w(); }
@@ -608,6 +714,24 @@
     const inc = incoming;
     inc.prog.update(inc.meta.size ? inc.got / inc.meta.size : 1,
       () => `Receiving ${inc.meta.name}: ${fmtBytes(inc.got)} / ${fmtBytes(inc.meta.size)}`);
+  }
+
+  // Photos this device already received (kept while this tab is open, even after a reload)
+  const doneKeys = new Set();
+  try { for (const k of JSON.parse(sessionStorage.getItem('pb-done') || '[]')) doneKeys.add(k); } catch (_) {}
+  let saveDoneTimer = null;
+  function rememberDone(k) {
+    doneKeys.add(k);
+    clearTimeout(saveDoneTimer);
+    saveDoneTimer = setTimeout(() => { try { sessionStorage.setItem('pb-done', JSON.stringify([...doneKeys])); } catch (_) {} }, 500);
+  }
+  // Tell the sender what we already have, so after a disconnect it continues instead of starting over
+  function sendHave(c) {
+    const all = [...doneKeys];
+    const partial = incoming && incoming.got > 0 && incoming.meta.key ? { key: incoming.meta.key, got: incoming.got } : null;
+    for (let i = 0; i < all.length || i === 0; i += 2000) {
+      c.send(JSON.stringify({ t: 'have', done: all.slice(i, i + 2000), partial, last: i + 2000 >= all.length }));
+    }
   }
 
   function addReceived(file) {
