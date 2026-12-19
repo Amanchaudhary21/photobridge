@@ -56,8 +56,13 @@ footer { text-align: center; color: #64748b; font-size: 12px; padding: 10px 16px
 .tile.done { opacity: .55; cursor: default; }
 .pickrow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 @media (max-width: 600px) { .pickrow { grid-template-columns: 1fr; } }
-body.is-phone .pc-only, body.is-pc .phone-only { display: none !important; }
-body.is-phone .pairgrid { justify-content: flex-start; }
+body.is-recv .send-only, body.is-send .recv-only { display: none !important; }
+body.is-recv .pairgrid { justify-content: flex-start; }
+.roles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 12px; }
+.roles .role { margin: 0; padding: 12px 8px; background: #1e293b; color: #cbd5e1; border: 2px solid #334155; border-radius: 12px; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.roles .role small { font-weight: 400; color: #94a3b8; }
+body.is-send #role-send, body.is-recv #role-recv { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+body.is-send #role-send small, body.is-recv #role-recv small { color: #dbeafe; }
 .tile .del { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; padding: 0; border-radius: 50%; background: rgba(0,0,0,.65); color: #fff; font-size: 14px; line-height: 26px; border: 0; z-index: 2; }
 .delbar { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
 .delbar button { margin: 0; }

@@ -6,29 +6,34 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>PhotoBridge – Laptop ⇄ iPhone photo transfer</title>
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
 <header>
   <h1>📷 PhotoBridge</h1>
-  <p class="sub">Laptop ⇄ iPhone photo transfer · ल्यापटपबाट आइफोनमा फोटो पठाउनुहोस्</p>
+  <p class="sub">Any device ⇄ any device photo transfer · जुनसुकै डिभाइसबाट जुनसुकैमा फोटो पठाउनुहोस्</p>
 </header>
 
 <main>
   <!-- Pairing screen -->
   <section id="pair" class="card">
     <h2>1. Connect your devices · जोड्नुहोस्</h2>
-    <p class="hint">Open this page on your <b>laptop</b>. Scan the QR code with your <b>iPhone camera</b> to open this site, then type the <b>code</b> on the iPhone (both on the same Wi‑Fi).<br>
-      ल्यापटपमा यो पेज खोल्नुहोस्, iPhone ले QR स्क्यान गर्नुहोस्, अनि iPhone मा कोड हाल्नुहोस् (दुवै एउटै Wi‑Fi मा)।</p>
+    <div class="roles">
+      <button type="button" id="role-send" class="role">📤 Send from this device<br><small>यो डिभाइसबाट पठाउने</small></button>
+      <button type="button" id="role-recv" class="role">📥 Receive on this device<br><small>यो डिभाइसमा लिने</small></button>
+    </div>
+    <p class="hint">Works between any devices: laptop, iPhone, Android, iPad/tablet. Open this page on both (same Wi‑Fi).
+      On the device that <b>sends</b>, choose “Send” – it shows a QR code and a code. On the device that <b>receives</b>, scan the QR (or open the same site), choose “Receive” and type the code.<br>
+      ल्यापटप, iPhone, Android, ट्याब्लेट – जुनसुकै डिभाइसबाट जुनसुकैमा। पठाउने डिभाइसमा “Send” छान्नुहोस् (QR र कोड देखिन्छ)। लिने डिभाइसमा “Receive” छानेर कोड हाल्नुहोस् (दुवै एउटै Wi‑Fi मा)।</p>
     <div class="pairgrid">
-      <div class="qrbox pc-only">
+      <div class="qrbox send-only">
         <div id="qr" aria-label="QR code"></div>
         <div class="code-label">Code · कोड</div>
         <div id="mycode" class="code">······</div>
         <div id="pairstatus" class="status">Starting…</div>
       </div>
-      <div class="join phone-only">
-        <p><b>Type the 6‑digit code shown on your laptop</b> (under the QR code):<br>ल्यापटपमा QR को तल देखिएको ६ अंकको कोड हाल्नुहोस्:</p>
+      <div class="join recv-only">
+        <p><b>Type the 6‑digit code shown on the sending device</b> (under the QR code):<br>पठाउने डिभाइसमा QR को तल देखिएको ६ अंकको कोड हाल्नुहोस्:</p>
         <form id="joinform">
           <input id="joincode" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="123456" autocomplete="off">
           <button type="submit">Connect · जोड्नुहोस्</button>
@@ -45,14 +50,14 @@
       <button id="disconnect" class="ghost">Disconnect</button>
     </div>
 
-    <div class="card pc-only">
+    <div class="card send-only">
       <h2>Send photos · फोटो पठाउनुहोस्</h2>
       <div class="pickrow">
         <label class="pick">
           <input id="filepick" type="file" multiple accept="image/*,video/*,.heic,.heif">
           <span>🖼️ Choose photos · फोटो छान्नुहोस्</span>
         </label>
-        <label class="pick">
+        <label class="pick" id="folderpick-wrap">
           <input id="folderpick" type="file" webkitdirectory directory multiple>
           <span>📁 Choose folders · फोल्डरहरू छान्नुहोस्</span>
         </label>
@@ -67,19 +72,19 @@
       </div>
       <p class="hint"><b>Many folders at once:</b> click “Choose folders”, pick the folder that holds them (for example <i>Pictures</i>), then tick the folders you want and press Send.<br>
         धेरै फोल्डर एकैचोटि: ती फोल्डर भएको मुख्य फोल्डर (जस्तै Pictures) छान्नुहोस्, अनि चाहिएका फोल्डरमा ✓ लगाएर Send थिच्नुहोस्।<br>
-        A folder sends every photo/video inside it, sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to your iPhone, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
+        A folder sends every photo/video inside it, sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to the other device, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
         धेरै फोल्डर एकैचोटि: File Explorer मा Ctrl थिचेर छानेर यो page मा तान्नुहोस्।</p>
       <div id="sendprogress"></div>
       <div id="groups"></div>
       <button id="pcclear" class="ghost" style="margin-top:8px">🗑 Clear list · सूची हटाउनुहोस्</button>
     </div>
 
-    <div class="card phone-only">
+    <div class="card recv-only">
       <div class="rowhead">
         <h2>Received · प्राप्त भएका <span id="rcount" class="badge">0</span></h2>
       </div>
-      <div id="paused" class="pausednote hidden">⏸ Transfer paused so the iPhone doesn't run out of memory. Tap the green button and choose <b>Save Images</b>; it continues automatically.<br>
-        iPhone को memory भरिन नदिन transfer रोकिएको छ। हरियो बटन थिचेर <b>Save Images</b> छान्नुहोस्, बाँकी आफैं आउँछ।</div>
+      <div id="paused" class="pausednote hidden">⏸ Transfer paused so this device doesn't run out of memory. Tap the green button (iPhone: choose <b>Save Images</b>); it continues automatically.<br>
+        memory भरिन नदिन transfer रोकिएको छ। हरियो बटन थिचेर <b>Save Images</b> छान्नुहोस्, बाँकी आफैं आउँछ।</div>
       <div id="saveall-wrap" class="hidden">
         <button id="saveall" class="primary">⬇️ Save all to Photos · सबै Photos मा सेभ गर्नुहोस्</button>
         <p class="hint ios-only">iPhone: tap the button, then choose <b>“Save N Images”</b> in the share sheet. They go straight to your Photos app.<br>
@@ -99,7 +104,7 @@
 
 <footer>
   Files go directly device‑to‑device (WebRTC, encrypted). Nothing is uploaded to a server.<br>
-  Keep this page open and the iPhone screen on while transferring.
+  Keep this page open and both screens on while transferring.
 </footer>
 
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
@@ -109,6 +114,6 @@
   if (!window.Peer) document.write('<script src="vendor/peerjs.min.js"><\/script>');
   if (!window.qrcode) document.write('<script src="vendor/qrcode.js"><\/script>');
 </script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

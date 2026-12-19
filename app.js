@@ -1,4 +1,4 @@
-/* PhotoBridge – direct laptop ⇄ iPhone photo transfer over WebRTC (PeerJS).
+/* PhotoBridge – direct any‑device ⇄ any‑device photo transfer over WebRTC (PeerJS).
  * Each device gets a 6-digit code. One device connects to the other's code
  * (by QR scan or typing). After that, either side can send files.
  * Files travel device-to-device; the PeerJS server is only used to introduce them.
@@ -101,10 +101,10 @@
     text.textContent = label;
     let last = 0;
     return {
-      update(frac, t) {
+      update(frac, t, force) {
         // redraw at most ~8 times a second: drawing on every chunk slows the transfer down
         const now = Date.now();
-        if (frac < 1 && now - last < 120) return;
+        if (!force && frac < 1 && now - last < 120) return;
         last = now;
         bar.style.width = (Math.min(1, frac) * 100).toFixed(1) + '%';
         if (t) text.textContent = typeof t === 'function' ? t() : t;
@@ -451,7 +451,7 @@
           await Promise.all(inflight);
           if (failed) throw failed;
           if (!remotePaused) continue;
-          p.update(done / total, `⏸ ${done}/${total} sent. Waiting: tap “Save to Photos” on the iPhone to continue · iPhone मा Save थिच्नुहोस्`);
+          p.update(done / total, `⏸ ${done}/${total} sent. Waiting: tap the green Save button on the other device to continue · अर्को डिभाइसमा Save थिच्नुहोस्`, true);
           await waitForResume();
           continue;
         }
@@ -560,7 +560,7 @@
 
   function needPause() {
     const unsavedCount = received.filter((r) => !r.saved).length;
-    return heldBytes >= (isMobile ? MOBILE_BUDGET : DESKTOP_BUDGET) || (isMobile && unsavedCount >= SHARE_BATCH);
+    return heldBytes >= (isMobile ? MOBILE_BUDGET : DESKTOP_BUDGET) || (isIOS && unsavedCount >= SHARE_BATCH);
   }
 
   // ---------- receiving ----------
@@ -700,7 +700,7 @@
     const savedCount = received.length - unsaved;
     el.rcount.textContent = received.length + (savedCount ? ` (${savedCount} saved)` : '');
     el.paused.classList.toggle('hidden', !pausedSender);
-    if (!isMobile) {
+    if (!isIOS) {
       el.saveall.textContent = unsaved ? `⬇️ Download all (${unsaved}) · सबै डाउनलोड गर्नुहोस्` : '✅ All downloaded';
     } else if (unsaved > SHARE_BATCH) {
       el.saveall.textContent = `⬇️ Save next ${SHARE_BATCH} of ${unsaved} to Photos · Photos मा सेभ गर्नुहोस्`;
@@ -710,19 +710,19 @@
     el.saveall.disabled = unsaved === 0;
     document.getElementById('delbar').classList.toggle('hidden', !received.length);
     document.getElementById('delsaved').disabled = savedCount === 0;
-    document.querySelectorAll('.ios-only').forEach((n) => n.classList.toggle('hidden', !isMobile));
+    document.querySelectorAll('.ios-only').forEach((n) => n.classList.toggle('hidden', !isIOS));
   }
 
   el.saveall.addEventListener('click', () => {
     const unsaved = received.filter((r) => !r.saved);
     if (!unsaved.length) return;
-    saveItems(isMobile ? unsaved.slice(0, SHARE_BATCH) : unsaved);
+    saveItems(isIOS ? unsaved.slice(0, SHARE_BATCH) : unsaved);
   });
 
   // Must be called directly from a tap (iOS requires a user gesture for navigator.share)
   function saveItems(items) {
     const files = items.map((i) => i.file);
-    if (isMobile && navigator.canShare && navigator.share && navigator.canShare({ files })) {
+    if (isIOS && navigator.canShare && navigator.share && navigator.canShare({ files })) {
       navigator.share({ files }).then(() => markSaved(items)).catch((e) => {
         if (e && e.name === 'AbortError') return; // user cancelled
         console.warn('share failed', e);
@@ -750,10 +750,24 @@
     return;
   }
   if (location.protocol === 'file:') {
-    setStatus('Open this from the website URL (not a local file) so the iPhone can scan it.', true);
+    setStatus('Open this from the website URL (not a local file) so the other device can scan it.', true);
   }
-  // One direction only: the laptop shows the QR and sends, the iPhone scans and receives.
-  document.body.classList.add(isMobile ? 'is-phone' : 'is-pc');
+  // Any device can send or receive. The SENDING device shows the QR + code,
+  // the RECEIVING device types the code (security: scanning alone never connects).
+  // Default: laptop sends, phone receives; the user can switch before connecting.
+  function setRole(role, remember) {
+    if (conn && conn.open) return; // don't switch while connected
+    document.body.classList.toggle('is-send', role === 'send');
+    document.body.classList.toggle('is-recv', role === 'recv');
+    if (remember) { try { localStorage.setItem('pb-role', role); } catch (_) {} }
+  }
+  let savedRole = null;
+  try { savedRole = localStorage.getItem('pb-role'); } catch (_) {}
+  setRole(savedRole === 'send' || savedRole === 'recv' ? savedRole : (isMobile ? 'recv' : 'send'));
+  $('role-send').addEventListener('click', () => setRole('send', true));
+  $('role-recv').addEventListener('click', () => setRole('recv', true));
+  // iPhone/iPad cannot pick folders in the browser: only show "Choose photos" there
+  if (isIOS) $('folderpick-wrap').classList.add('hidden');
   updateSaveAllLabel();
   startPeer();
 })();
