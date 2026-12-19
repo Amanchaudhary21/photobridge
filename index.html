@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>PhotoBridge – Laptop ⇄ iPhone photo transfer</title>
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=13">
 </head>
 <body>
 <header>
@@ -75,6 +75,7 @@
         A folder sends every photo/video inside it, sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to the other device, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
         धेरै फोल्डर एकैचोटि: File Explorer मा Ctrl थिचेर छानेर यो page मा तान्नुहोस्।</p>
       <div id="sendprogress"></div>
+      <button id="stopall" class="ghost hidden" style="margin:8px 0">⏹ Stop all</button>
       <div id="groups"></div>
       <button id="pcclear" class="ghost" style="margin-top:8px">🗑 Clear list · सूची हटाउनुहोस्</button>
     </div>
@@ -114,6 +115,6 @@
   if (!window.Peer) document.write('<script src="vendor/peerjs.min.js"><\/script>');
   if (!window.qrcode) document.write('<script src="vendor/qrcode.js"><\/script>');
 </script>
-<script src="app.js?v=11"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>

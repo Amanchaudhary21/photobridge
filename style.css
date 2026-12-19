@@ -92,3 +92,7 @@ button.danger { border-color: #ef4444; color: #fca5a5; }
 .grow button.mini:hover { border-color: #3b82f6; color: #fff; }
 .grow.skipped .gbox { border-color: #f59e0b; background: #422006; }
 .grow.skipped .ginfo { color: #fcd34d; }
+#sendprogress .ptext { white-space: pre-line; line-height: 1.55; }
+.grow .gbar { flex-basis: 100%; height: 6px; background: #334155; border-radius: 4px; overflow: hidden; margin: 2px 0 0 34px; }
+.grow .gbar > div { height: 100%; background: #3b82f6; width: 0; transition: width .2s; }
+.grow.active .ginfo { color: #bfdbfe; }

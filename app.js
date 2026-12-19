@@ -149,6 +149,11 @@
     });
 
     peer.on('connection', (c) => {
+      // extra parallel lane from the device we're already connected to (faster transfer)
+      if (c.metadata && c.metadata.lane) {
+        if (conn && conn.open && c.peer === conn.peer) attachLane(c); else setTimeout(() => { try { c.close(); } catch (_) {} }, 0);
+        return;
+      }
       // the other device connected to us
       lastJoinCode = null;
       connCode = myCode;
@@ -192,6 +197,34 @@
     }, 20000);
   }
 
+  // ---------- parallel lanes ----------
+  // One WebRTC connection is limited by its own flow control; several side by side move data
+  // much faster over Wi‑Fi. The device that typed the code opens EXTRA_LANES more connections.
+  const EXTRA_LANES = 3;
+  let lanes = [];
+  function attachLane(c) {
+    c.on('open', () => {
+      if (!conn || !conn.open) { c.close(); return; }
+      if (c.dataChannel) c.dataChannel.bufferedAmountLowThreshold = LOW_WATER;
+      lanes.push(c);
+    });
+    c.on('data', (d) => onData(d));
+    const drop = () => { lanes = lanes.filter((x) => x !== c); };
+    c.on('close', drop);
+    c.on('error', drop);
+  }
+  function openLanes(code) {
+    for (let i = 1; i <= EXTRA_LANES; i++) {
+      attachLane(peer.connect(PREFIX + code, { reliable: true, serialization: 'raw', metadata: { lane: i } }));
+    }
+  }
+  function closeLanes() {
+    const old = lanes; lanes = [];
+    for (const c of old) { try { c.close(); } catch (_) {} }
+  }
+  window.__pbLanes = () => lanes.length;
+  const openLanesList = () => [conn, ...lanes].filter((c) => c && c.open && c.dataChannel && c.dataChannel.readyState === 'open');
+
   function attachConnection(c) {
     if (conn && conn !== c) { try { conn.close(); } catch (_) {} }
     conn = c;
@@ -212,6 +245,8 @@
     remoteDone = new Set(); remotePartial = null;
     haveReady = new Promise((r) => { haveResolve = r; });
     try { sendHave(conn); } catch (e) { console.warn('have failed', e); }
+    closeLanes();
+    if (lastJoinCode) openLanes(lastJoinCode);
     // Make sure the data channel signals when it drains
     if (conn.dataChannel) conn.dataChannel.bufferedAmountLowThreshold = LOW_WATER;
     remotePaused = false;
@@ -221,6 +256,7 @@
 
   function onDisconnected() {
     conn = null;
+    closeLanes();
     // photos waiting for a confirmation won't get one now: let the sender stop right away
     for (const r of pendingAcks.values()) r(null);
     pendingAcks.clear();
@@ -270,12 +306,13 @@
     if (!list.length) return;
     sendQueue.push(...list);
     // one status row per folder: ⏳ waiting → 📤 sending x/y → ✅ sent (or ⏭ skipped)
-    const g = { label: label || 'Photos', total: list.length, sent: 0, skipped: 0, userSkipped: 0, removed: [],
+    const g = { label: label || 'Photos', total: list.length, sent: 0, skipped: 0, userSkipped: 0, removed: [], sentBytes: 0, curBytes: 0,
       bytes: list.reduce((a, b) => a + b.size, 0), row: document.createElement('div') };
     g.row.className = 'grow';
     document.getElementById('groups').appendChild(g.row);
     for (const f of list) fileGroup.set(f, g);
     renderGroup(g);
+    updateStopBtn();
     pumpQueue();
   }
   const fileGroup = new WeakMap();
@@ -292,6 +329,30 @@
     sendQueue.splice(0, sendQueue.length, ...keep);
     renderGroup(g);
   }
+  // 🗑 Remove: take the folder off the list completely
+  function removeGroup(g) {
+    const keep = sendQueue.filter((f) => fileGroup.get(f) !== g || f === currentFile);
+    sendQueue.splice(0, sendQueue.length, ...keep);
+    g.removed = [];
+    g.row.remove();
+    if (activeGroup === g) activeGroup = null;
+    updateStopBtn();
+  }
+  // ⏹ Stop all / ▶ Continue
+  function updateStopBtn() {
+    const b = document.getElementById('stopall');
+    if (!b) return;
+    const any = sendQueue.length > 0 || sending;
+    b.classList.toggle('hidden', !any && !stopAll);
+    b.textContent = stopAll ? '▶ Continue sending' : '⏹ Stop all';
+    b.classList.toggle('primary', stopAll);
+  }
+  document.getElementById('stopall').addEventListener('click', () => {
+    stopAll = !stopAll;
+    updateStopBtn();
+    if (!stopAll) pumpQueue();
+  });
+
   // ↩ Send it after all: put the skipped photos back at the end of the queue
   function unskipGroup(g) {
     sendQueue.push(...g.removed);
@@ -313,6 +374,16 @@
     renderGroup(g);
   }
 
+  const groupPct = (g) => g.bytes ? Math.min(100, (g.sentBytes + g.curBytes) / g.bytes * 100) : (g.sent ? 100 : 0);
+  const groupDoneCount = (g) => g.sent + g.skipped;
+  // light update of an active folder row while bytes flow (no full redraw)
+  function updateGroupProgress(g) {
+    if (!g.pctEl || !g.barEl) return renderGroup(g);
+    const pct = groupPct(g);
+    g.barEl.style.width = pct.toFixed(1) + '%';
+    g.pctEl.textContent = `Sending: ${pct.toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} photos done · ${fmtBytes(g.sentBytes + g.curBytes)} of ${fmtBytes(g.bytes)}`;
+  }
+
   function renderGroup(g) {
     const active = g === activeGroup && sending;
     const finished = g.sent + g.skipped + g.userSkipped >= g.total;
@@ -320,7 +391,7 @@
     let icon, state;
     if (finished && skippedByYou) { icon = '⏭'; state = g.sent ? `Skipped (${g.sent} of ${g.total} were sent)` : 'Skipped'; }
     else if (finished) { icon = '✅'; state = g.skipped ? `Sent (${g.skipped} could not be read)` : 'Sent'; }
-    else if (active || g.sent) { icon = '📤'; state = `Sending: ${g.sent} of ${g.total} done`; }
+    else if (active || g.sent) { icon = '📤'; state = `Sending: ${groupPct(g).toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} photos done · ${fmtBytes(g.sentBytes + g.curBytes)} of ${fmtBytes(g.bytes)}`; }
     else { icon = '⏳'; state = 'Waiting'; }
     g.row.classList.toggle('done', finished && !skippedByYou);
     g.row.classList.toggle('skipped', finished && skippedByYou);
@@ -328,16 +399,26 @@
     g.row.innerHTML = '';
     const box = document.createElement('span'); box.className = 'gbox'; box.textContent = icon;
     const name = document.createElement('span'); name.className = 'gname'; name.textContent = g.label;
-    const info = document.createElement('span'); info.className = 'ginfo'; info.textContent = `${g.total} photos · ${fmtBytes(g.bytes)} — ${state}`;
+    const info = document.createElement('span'); info.className = 'ginfo';
+    const isSending = icon === '📤';
+    info.textContent = isSending ? state : `${g.total} photos · ${fmtBytes(g.bytes)} — ${state}`;
+    g.pctEl = isSending ? info : null;
     const btns = document.createElement('span'); btns.className = 'gbtns';
     const mk = (txt, title, fn) => { const b = document.createElement('button'); b.className = 'mini'; b.textContent = txt; b.title = title; b.addEventListener('click', fn); btns.appendChild(b); };
     if (!finished) {
       if (!active) mk('⬆ Send first', 'Send this folder before the others', () => sendGroupFirst(g));
-      mk('⏭ Skip', 'Do not send the rest of this folder', () => skipGroup(g));
+      if (active) mk('⏹ Stop', 'Stop this folder now, the photo being sent too', () => { g.stopNow = true; skipGroup(g); });
+      else mk('⏭ Skip', 'Do not send the rest of this folder', () => skipGroup(g));
     } else if (g.removed.length) {
       mk('↩ Send it', 'Send the skipped photos after the others', () => unskipGroup(g));
     }
+    if (!active) mk('🗑 Remove', 'Remove this folder from the list (it will not be sent)', () => removeGroup(g));
     g.row.append(box, name, info, btns);
+    if (isSending) {
+      const bar = document.createElement('div'); bar.className = 'gbar';
+      const fill = document.createElement('div'); fill.style.width = groupPct(g).toFixed(1) + '%';
+      bar.appendChild(fill); g.row.appendChild(bar); g.barEl = fill;
+    } else g.barEl = null;
   }
   function note(text, isErr) {
     const d = document.createElement('div');
@@ -526,6 +607,7 @@
     try {
       while (sendQueue.length && alive()) {
         if (failed) throw failed;
+        if (stopAll) break;
         if (remotePaused) {
           await Promise.all(inflight);
           if (failed) throw failed;
@@ -543,7 +625,7 @@
         // the other device already got this one before the disconnect: don't send it again
         if (remoteDone.has(fileKey(file))) {
           sendQueue.shift(); already++; done++;
-          if (g) { g.sent++; renderGroup(g); }
+          if (g) { g.sent++; g.sentBytes += file.size; renderGroup(g); }
           continue;
         }
         n++;
@@ -556,19 +638,36 @@
           ackP = (await sendFile(c, file, (frac, fromByte) => {
             bytesOut = base + frac * file.size - fromByte;
             const left = sendQueue.length - 1;
-            p.update(frac, () => `Sending ${file.name} — ${fmtBytes(frac * file.size)} of ${fmtBytes(file.size)}${speed()} · ${left} file${left === 1 ? '' : 's'} left`);
+            if (g) g.curBytes = frac * file.size;
+            p.update(frac, () => {
+              if (g) updateGroupProgress(g);
+              return `File: ${file.name} — ${(frac * 100).toFixed(0)}% · ${fmtBytes(frac * file.size)} of ${fmtBytes(file.size)}${speed()}` +
+                (g ? `\nFolder: ${g.label.replace(/^📁 /, '')} — ${groupPct(g).toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} photos done` : '') +
+                `\nAll: ${left} more file${left === 1 ? '' : 's'} waiting after this one`;
+            });
           })).ack;
         } catch (e) {
           if (e && e.unreadable) { // e.g. OneDrive "online-only" file: skip it, keep going
             sendQueue.shift();
             done++;
-            if (g) { g.skipped++; renderGroup(g); }
+            if (g) { g.skipped++; g.curBytes = 0; g.sentBytes += file.size; renderGroup(g); }
             note(`⚠️ Skipped ${file.name}: Windows could not read it (if it's in OneDrive, right‑click the folder → “Always keep on this device”).`, true);
             continue;
+          }
+          if (e && e.stopped) {
+            if (g && g.stopNow) {           // ⏹ Stop on this folder: drop this photo too
+              sendQueue.shift();
+              g.stopNow = false; g.removed.unshift(file); g.userSkipped = g.removed.length; g.curBytes = 0;
+              renderGroup(g);
+              continue;
+            }
+            if (g) g.curBytes = 0;
+            break;                          // ⏹ Stop all: the photo stays in the list
           }
           throw e;
         } finally { currentFile = null; }
         sendQueue.shift();
+        if (g) { g.curBytes = 0; g.sentBytes += file.size; }
         unacked.push(file);
         inflightBytes += file.size;
         const pr = ackP.then((res) => {
@@ -584,7 +683,9 @@
       }
       await Promise.all(inflight);
       if (failed) throw failed;
-      if (!sendQueue.length && !unacked.length) {
+      if (stopAll && alive()) {
+        p.done(`⏹ Stopped – ${sendQueue.length} file(s) not sent. Press “▶ Continue” to send them, or 🗑 remove the folders you don't want.`, '#f59e0b');
+      } else if (!sendQueue.length && !unacked.length) {
         const sec = Math.max(0.001, (Date.now() - t0) / 1000);
         p.done(`✅ Done – ${done} file(s) sent (${fmtBytes(bytesOut)} in ${sec.toFixed(0)} s · ${fmtBytes(bytesOut / sec)}/s)` +
           (already ? ` · ${already} were already on the other device` : ''), '#22c55e');
@@ -598,22 +699,50 @@
       }
     } finally {
       // anything not confirmed goes back to the front of the queue
-      if (unacked.length) sendQueue.unshift(...unacked);
+      if (unacked.length) {
+        for (const f of unacked) { const fg = fileGroup.get(f); if (fg) fg.sentBytes -= f.size; }
+        sendQueue.unshift(...unacked);
+      }
+      for (const f of sendQueue.slice(0, 1)) { const fg = fileGroup.get(f); if (fg) fg.curBytes = 0; }
       sending = false;
       const g = activeGroup; activeGroup = null; if (g) renderGroup(g);
-      if (conn && conn.open && sendQueue.length) setTimeout(pumpQueue, 500);
+      if (!stopAll && conn && conn.open && sendQueue.length) setTimeout(pumpQueue, 500);
+      updateStopBtn();
+    }
+  }
+
+  let seqCounter = 0;
+  let stopAll = false;
+  // pick the lane with the most room; wait if all are full
+  async function pickLane() {
+    for (;;) {
+      const list = openLanesList();
+      if (!list.length) throw new Error('connection closed');
+      let best = null, bestAmt = Infinity;
+      for (const l of list) {
+        const amt = l.dataChannel.bufferedAmount + (l.bufferSize || 0) * CHUNK;
+        if (amt < bestAmt) { bestAmt = amt; best = l; }
+      }
+      if (bestAmt <= HIGH_WATER && !(best.bufferSize > 0)) return best;
+      await new Promise((r) => {
+        let done = false; const fin = () => { if (!done) { done = true; r(); } };
+        for (const l of list) l.dataChannel.addEventListener('bufferedamountlow', fin, { once: true });
+        setTimeout(fin, 30);
+      });
     }
   }
 
   async function sendFile(c, file, onProgress) {
     const id = Math.random().toString(36).slice(2);
+    const seq = (++seqCounter) >>> 0;
+    const g = fileGroup.get(file);
     const CH = chunkSize();
     const key = fileKey(file);
     // continue a photo that was cut off halfway (e.g. a big video)
     let from = 0;
     if (remotePartial && remotePartial.key === key && remotePartial.got > 0 && remotePartial.got < file.size) from = remotePartial.got;
     remotePartial = null;
-    c.send(JSON.stringify({ t: 'meta', id, key, from, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
+    c.send(JSON.stringify({ t: 'meta', id, seq, key, from, name: file.name, type: guessType(file.name, file.type), size: file.size, lastModified: file.lastModified }));
     let sent = from;
     const read = (off) => file.slice(off, Math.min(file.size, off + READ_SLICE)).arrayBuffer();
     let next = from < file.size ? read(from) : null;
@@ -627,17 +756,27 @@
       // read the next piece from disk while this one goes over Wi‑Fi
       next = off + READ_SLICE < file.size ? read(off + READ_SLICE) : null;
       if (next) next.catch(() => {});
+      const src = new Uint8Array(buf);
       for (let i = 0; i < buf.byteLength; i += CH) {
         if (!c.open || conn !== c) throw new Error('connection closed');
-        await waitForDrain();
-        c.send(buf.slice(i, Math.min(buf.byteLength, i + CH)));
-        sent += Math.min(CH, buf.byteLength - i);
+        if (stopAll || (g && g.stopNow)) {
+          try { c.send(JSON.stringify({ t: 'abort', id })); } catch (_) {}
+          const e3 = new Error('stopped'); e3.stopped = true; throw e3;
+        }
+        const lane = await pickLane();
+        const len = Math.min(CH, buf.byteLength - i);
+        const piece = new Uint8Array(16 + len);
+        const v = new DataView(piece.buffer);
+        v.setUint32(0, seq); v.setFloat64(8, off + i);
+        piece.set(src.subarray(i, i + len), 16);
+        lane.send(piece.buffer);
+        sent += len;
         onProgress(file.size ? sent / file.size : 1, from);
       }
     }
     // don't wait here: the next photo starts right away, the confirmation arrives later
     const ack = new Promise((res) => pendingAcks.set(id, res));
-    c.send(JSON.stringify({ t: 'end', id }));
+    c.send(JSON.stringify({ t: 'end', id, seq }));
     onProgress(1, from);
     // wrapped in an object so `await sendFile()` doesn't wait for the confirmation
     return { ack: Promise.race([ack, sleep(180000).then(() => null)]).then((r) => { pendingAcks.delete(id); return r; }) };
@@ -659,39 +798,99 @@
   }
 
   // ---------- receiving ----------
-  let incoming = null; // { meta, chunks, got, prog }
+  // Each photo has a number (seq). Its pieces can arrive over several lanes in any order,
+  // each piece says where it belongs (offset). The photo is put together when all bytes are in.
+  const rfiles = new Map();      // seq -> { meta, parts:[{off,buf}], got, prog, ended }
+  const earlyParts = new Map();  // seq -> parts that arrived before the photo's info
+  let lastRecv = null;           // newest unfinished photo (to continue after a disconnect)
+
+  function contiguous(rec) {
+    rec.parts.sort((x, y) => x.off - y.off);
+    let end = 0;
+    for (const p of rec.parts) { if (p.off > end) break; end = Math.max(end, p.off + p.buf.byteLength); }
+    return end;
+  }
+  function dropRec(seq) {
+    const rec = rfiles.get(seq);
+    if (!rec) return;
+    if (rec.timer) clearTimeout(rec.timer);
+    rec.prog.remove();
+    rfiles.delete(seq);
+    if (lastRecv === rec) lastRecv = null;
+  }
+  function finishRec(seq) {
+    const rec = rfiles.get(seq);
+    if (!rec || rec.done) return;
+    const meta = rec.meta;
+    const ok = rec.got >= meta.size && contiguous(rec) === meta.size;
+    rec.done = true;
+    const parts = rec.parts.map((p) => p.buf);
+    dropRec(seq);
+    if (!ok) { conn && conn.send(JSON.stringify({ t: 'ack', id: rec.endId, ok: false })); return; }
+    const file = new File(parts, meta.name, { type: meta.type, lastModified: meta.lastModified || Date.now() });
+    addReceived(file);
+    if (meta.key) rememberDone(meta.key);
+    const hold = needPause();
+    if (hold) { pausedSender = true; updateSaveAllLabel(); }
+    conn && conn.send(JSON.stringify({ t: 'ack', id: rec.endId, ok: true, hold }));
+  }
+  function addPart(seq, off, buf) {
+    const rec = rfiles.get(seq);
+    if (!rec) {
+      if (!earlyParts.has(seq)) earlyParts.set(seq, []);
+      earlyParts.get(seq).push({ off, buf });
+      return;
+    }
+    if (rec.done) return;
+    rec.parts.push({ off, buf });
+    rec.got += buf.byteLength;
+    rec.prog.update(rec.meta.size ? rec.got / rec.meta.size : 1,
+      () => `Receiving ${rec.meta.name} — ${(rec.got / rec.meta.size * 100).toFixed(0)}% · ${fmtBytes(rec.got)} of ${fmtBytes(rec.meta.size)}`);
+    if (rec.ended && rec.got >= rec.meta.size) finishRec(seq);
+  }
+  function onBinary(ab) {
+    if (ab.byteLength < 16) return;
+    const v = new DataView(ab);
+    const seq = v.getUint32(0);
+    const off = v.getFloat64(8);
+    addPart(seq, off, ab.slice(16));
+  }
 
   function onData(d) {
     if (typeof d === 'string') {
       let msg;
       try { msg = JSON.parse(d); } catch (_) { return; }
       if (msg.t === 'meta') {
-        if (msg.from > 0 && incoming && incoming.meta.key === msg.key && incoming.got === msg.from) {
-          incoming.meta = msg; // continue the photo that was cut off
+        let rec = null;
+        // continue a photo that was cut off by a disconnect
+        if (msg.from > 0 && lastRecv && lastRecv.meta.key === msg.key && contiguous(lastRecv) >= msg.from) {
+          rec = lastRecv;
+          rfiles.delete(rec.meta.seq);
+          // keep only the bytes before "from"
+          rec.parts = rec.parts.filter((p) => p.off + p.buf.byteLength <= msg.from);
+          rec.got = rec.parts.reduce((n, p) => n + p.buf.byteLength, 0);
+          if (rec.got !== msg.from) rec.bad = true;
+          rec.meta = msg; rec.ended = false; rec.done = false;
         } else {
-          if (incoming) incoming.prog.remove();
-          incoming = { meta: msg, chunks: [], got: 0,
+          for (const [k, r] of rfiles) if (r.stale) dropRec(k); // pieces from before a disconnect
+          rec = { meta: msg, parts: [], got: 0, ended: false,
             prog: progressBlock(el.recvprogress, `Receiving ${msg.name} (${fmtBytes(msg.size)})…`) };
-          if (msg.from > 0) incoming.got = -1; // can't continue: makes the size check fail → sent again
+          if (msg.from > 0) rec.bad = true; // can't continue: it will be sent again from the start
         }
-        if (msg.size === 0) incoming.prog.update(1);
+        if (rec.bad) rec.got = -Infinity;
+        rfiles.set(msg.seq, rec);
+        lastRecv = rec;
+        const early = earlyParts.get(msg.seq);
+        if (early) { earlyParts.delete(msg.seq); for (const p of early) addPart(msg.seq, p.off, p.buf); }
+        if (msg.size === 0) rec.prog.update(1);
       } else if (msg.t === 'abort') {
-        if (incoming && incoming.meta.id === msg.id) { incoming.prog.remove(); incoming = null; }
+        for (const [k, r] of rfiles) if (r.meta.id === msg.id) { r.done = true; dropRec(k); }
       } else if (msg.t === 'end') {
-        if (!incoming || incoming.meta.id !== msg.id) return;
-        const { meta, chunks, got, prog } = incoming;
-        incoming = null;
-        prog.remove();
-        if (got !== meta.size) {
-          conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: false }));
-          return;
-        }
-        const file = new File(chunks, meta.name, { type: meta.type, lastModified: meta.lastModified || Date.now() });
-        addReceived(file);
-        if (meta.key) rememberDone(meta.key);
-        const hold = needPause();
-        if (hold) { pausedSender = true; updateSaveAllLabel(); }
-        conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: true, hold }));
+        const rec = rfiles.get(msg.seq);
+        if (!rec) { conn && conn.send(JSON.stringify({ t: 'ack', id: msg.id, ok: false })); return; }
+        rec.ended = true; rec.endId = msg.id;
+        if (rec.got >= rec.meta.size) finishRec(msg.seq);
+        else rec.timer = setTimeout(() => finishRec(msg.seq), 60000); // a lane got stuck: send it again
       } else if (msg.t === 'ack') {
         const r = pendingAcks.get(msg.id);
         if (r) r(msg);
@@ -705,15 +904,10 @@
       }
       return;
     }
-    // binary chunk
-    if (!incoming) return;
-    const ab = d instanceof ArrayBuffer ? d : (d && d.buffer ? d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength) : null);
-    if (!ab) { if (d instanceof Blob) { incoming.chunks.push(d); incoming.got += d.size; } return; }
-    incoming.chunks.push(ab);
-    incoming.got += ab.byteLength;
-    const inc = incoming;
-    inc.prog.update(inc.meta.size ? inc.got / inc.meta.size : 1,
-      () => `Receiving ${inc.meta.name}: ${fmtBytes(inc.got)} / ${fmtBytes(inc.meta.size)}`);
+    // binary piece: [seq u32][unused u32][offset f64][bytes…]
+    if (d instanceof ArrayBuffer) onBinary(d);
+    else if (d && d.buffer) onBinary(d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+    else if (d instanceof Blob) d.arrayBuffer().then(onBinary);
   }
 
   // Photos this device already received (kept while this tab is open, even after a reload)
@@ -728,7 +922,13 @@
   // Tell the sender what we already have, so after a disconnect it continues instead of starting over
   function sendHave(c) {
     const all = [...doneKeys];
-    const partial = incoming && incoming.got > 0 && incoming.meta.key ? { key: incoming.meta.key, got: incoming.got } : null;
+    let partial = null;
+    if (lastRecv && !lastRecv.done && lastRecv.meta.key && !lastRecv.bad) {
+      const got = contiguous(lastRecv);
+      if (got > 0) partial = { key: lastRecv.meta.key, got };
+      lastRecv.stale = true;
+    }
+    for (const r of rfiles.values()) r.stale = true;
     for (let i = 0; i < all.length || i === 0; i += 2000) {
       c.send(JSON.stringify({ t: 'have', done: all.slice(i, i + 2000), partial, last: i + 2000 >= all.length }));
     }
