@@ -79,6 +79,11 @@
     jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp',
     heic: 'image/heic', heif: 'image/heif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff',
     mp4: 'video/mp4', mov: 'video/quicktime', m4v: 'video/x-m4v', avi: 'video/x-msvideo',
+    pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain', json: 'application/json',
+    doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    zip: 'application/zip', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
   };
   function guessType(name, type) {
     if (type) return type;
@@ -426,7 +431,7 @@
     if (!g.pctEl || !g.barEl) return renderGroup(g);
     const pct = groupPct(g);
     g.barEl.style.width = pct.toFixed(1) + '%';
-    g.pctEl.textContent = `Sending: ${pct.toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} photos done · ${fmtBytes(g.sentBytes + g.curBytes)} of ${fmtBytes(g.bytes)}`;
+    g.pctEl.textContent = `Sending: ${pct.toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} files done · ${fmtBytes(g.sentBytes + g.curBytes)} of ${fmtBytes(g.bytes)}`;
   }
 
   function renderGroup(g) {
@@ -436,7 +441,7 @@
     let icon, state;
     if (finished && skippedByYou) { icon = '⏭'; state = g.sent ? `Skipped (${g.sent} of ${g.total} were sent)` : 'Skipped'; }
     else if (finished) { icon = '✅'; state = g.skipped ? `Sent (${g.skipped} could not be read)` : 'Sent'; }
-    else if (active || g.sent) { icon = '📤'; state = `Sending: ${groupPct(g).toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} photos done · ${fmtBytes(g.sentBytes + g.curBytes)} of ${fmtBytes(g.bytes)}`; }
+    else if (active || g.sent) { icon = '📤'; state = `Sending: ${groupPct(g).toFixed(0)}% · ${groupDoneCount(g)} of ${g.total} files done · ${fmtBytes(g.sentBytes + g.curBytes)} of ${fmtBytes(g.bytes)}`; }
     else { icon = '⏳'; state = 'Waiting'; }
     g.row.classList.toggle('done', finished && !skippedByYou);
     g.row.classList.toggle('skipped', finished && skippedByYou);
@@ -446,7 +451,7 @@
     const name = document.createElement('span'); name.className = 'gname'; name.textContent = g.label;
     const info = document.createElement('span'); info.className = 'ginfo';
     const isSending = icon === '📤';
-    info.textContent = isSending ? state : `${g.total} photos · ${fmtBytes(g.bytes)} — ${state}`;
+    info.textContent = isSending ? state : `${g.total} files · ${fmtBytes(g.bytes)} — ${state}`;
     g.pctEl = isSending ? info : null;
     const btns = document.createElement('span'); btns.className = 'gbtns';
     const mk = (txt, title, fn) => { const b = document.createElement('button'); b.className = 'mini'; b.textContent = txt; b.title = title; b.addEventListener('click', fn); btns.appendChild(b); };
@@ -473,20 +478,22 @@
     el.sendprogress.prepend(d);
   }
   const isMedia = (f) => /^(image|video)\//.test(guessType(f.name, f.type));
+  // Any file can be sent (photos, videos, PDF, CSV, Word, Excel…). Only skip hidden system junk.
+  const isWanted = (f) => !!f && !!f.name && !/^(desktop\.ini|thumbs\.db|\.ds_store)$/i.test(f.name) && !f.name.startsWith('._');
   function addFolderFiles(all, fallbackName) {
     const arr = Array.from(all);
-    const media = arr.filter(isMedia);
+    const media = arr.filter(isWanted);
     const top = new Set(arr.map((f) => (f.webkitRelativePath || '').split('/')[0]).filter(Boolean));
     const name = top.size ? [...top].join(', ') : fallbackName;
     if (!media.length) {
-      note(`⚠️ No photos or videos found in “${name}” (${arr.length} other file(s)). · फोल्डरमा फोटो भेटिएन`, true);
+      note(`⚠️ No files found in “${name}”.`, true);
       return;
     }
     enqueue(media, '📁 ' + name);
   }
 
   el.filepick.addEventListener('change', () => {
-    enqueue(el.filepick.files, '🖼️ Photos');
+    enqueue(Array.from(el.filepick.files).filter(isWanted), '🗂️ Files');
     el.filepick.value = '';
   });
   const folderpick = document.getElementById('folderpick');
@@ -500,9 +507,9 @@
   // ---- choose many folders: list the sub-folders of the picked folder with checkboxes ----
   let fgroups = null;
   function showFolderPicker(files) {
-    const media = files.filter(isMedia);
+    const media = files.filter(isWanted);
     const root = (files[0].webkitRelativePath || '').split('/')[0] || 'Folder';
-    if (!media.length) { note(`⚠️ No photos or videos found in “${root}”. · फोल्डरमा फोटो भेटिएन`, true); return; }
+    if (!media.length) { note(`⚠️ No files found in “${root}”.`, true); return; }
     const groups = new Map();
     for (const f of media) {
       const parts = (f.webkitRelativePath || f.name).split('/');
@@ -527,7 +534,7 @@
       const label = document.createElement('label');
       const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = checked.has(k);
       cb.onchange = () => { if (cb.checked) checked.add(k); else checked.delete(k); renderFolderPicker(); };
-      label.append(cb, document.createTextNode(k === '' ? `🖼️ Photos directly in “${root}”` : '📁 ' + k));
+      label.append(cb, document.createTextNode(k === '' ? `🗂️ Files directly in “${root}”` : '📁 ' + k));
       const n = document.createElement('span'); n.className = 'n';
       n.textContent = `${list.length} · ${fmtBytes(list.reduce((a, b) => a + b.size, 0))}`;
       row.append(label, n); box.appendChild(row);
@@ -536,7 +543,7 @@
     const cnt = sel.reduce((a, k) => a + groups.get(k).length, 0);
     const btn = document.getElementById('fsend');
     btn.disabled = !cnt;
-    btn.textContent = `📤 Send ${sel.length} folder(s) – ${cnt} photos · पठाउनुहोस्`;
+    btn.textContent = `📤 Send ${sel.length} folder(s) – ${cnt} files · पठाउनुहोस्`;
   }
   document.getElementById('fall').addEventListener('change', (e) => {
     if (!fgroups) return;
@@ -562,8 +569,8 @@
     e.preventDefault(); dragDepth = 0; el.dropzone.classList.add('hidden');
     if (!conn || !conn.open) { alert('Connect a device first · पहिले डिभाइस जोड्नुहोस्'); return; }
     const files = await filesFromDrop(e.dataTransfer);
-    const media = files.filter(isMedia);
-    if (!media.length) { note(`⚠️ No photos or videos in what you dropped (${files.length} file(s)).`, true); return; }
+    const media = files.filter(isWanted);
+    if (!media.length) { note('⚠️ Nothing to send in what you dropped.', true); return; }
     enqueue(media, '📁 Dropped');
   });
 
@@ -688,7 +695,7 @@
               if (g) updateGroupProgress(g);
               return {
                 file: { name: file.name, pct: frac * 100, txt: `${fmtBytes(frac * file.size)} of ${fmtBytes(file.size)}` },
-                folder: g ? { name: g.label.replace(/^📁 /, ''), pct: groupPct(g), txt: `${groupDoneCount(g)} of ${g.total} photos done` } : null,
+                folder: g ? { name: g.label.replace(/^📁 /, ''), pct: groupPct(g), txt: `${groupDoneCount(g)} of ${g.total} files done` } : null,
                 foot: `⚡ Speed ${speed().replace(' · ', '') || '…'}   ·   ${left} more file${left === 1 ? '' : 's'} waiting`,
               };
             });
@@ -993,7 +1000,13 @@
     tile.title = file.name;
     tile.dataset.url = item.url;
     const fallback = () => { tile.innerHTML = `<div class="fallback">📄 ${escapeHtml(file.name)}</div>`; };
-    if (file.type.startsWith('video/')) {
+    const ext = (file.name.split('.').pop() || '').toUpperCase().slice(0, 5);
+    if (!isMedia(file)) {
+      // PDF, CSV, Word… : show a file card (tap = save)
+      const icon = /PDF/.test(ext) ? '📕' : /CSV|XLS/.test(ext) ? '📊' : /DOC|TXT/.test(ext) ? '📝' : /ZIP/.test(ext) ? '🗜️' : /MP3|M4A|WAV/.test(ext) ? '🎵' : '📄';
+      tile.classList.add('doc');
+      tile.innerHTML = `<div class="docicon">${icon}</div><div class="docext">${escapeHtml(ext)}</div><div class="docname">${escapeHtml(file.name)}</div><div class="docsize">${fmtBytes(file.size)}</div>`;
+    } else if (file.type.startsWith('video/')) {
       const v = document.createElement('video');
       v.src = item.url; v.muted = true; v.playsInline = true; v.preload = 'metadata';
       v.onerror = fallback;
@@ -1073,10 +1086,13 @@
     el.paused.classList.toggle('hidden', !pausedSender);
     if (!isIOS) {
       el.saveall.textContent = unsaved ? `⬇️ Download all (${unsaved}) · सबै डाउनलोड गर्नुहोस्` : '✅ All downloaded';
-    } else if (unsaved > SHARE_BATCH) {
-      el.saveall.textContent = `⬇️ Save next ${SHARE_BATCH} of ${unsaved} to Photos · Photos मा सेभ गर्नुहोस्`;
+    } else if (!unsaved) {
+      el.saveall.textContent = '✅ All saved · सबै सेभ भयो';
     } else {
-      el.saveall.textContent = unsaved ? `⬇️ Save ${unsaved} to Photos · Photos मा सेभ गर्नुहोस्` : '✅ All saved · सबै सेभ भयो';
+      const list = received.filter((r) => !r.saved);
+      const batch = nextIOSBatch(list);
+      const where = isMedia(batch[0].file) ? 'to Photos · Photos मा सेभ गर्नुहोस्' : 'files (PDF, CSV…) → “Save to Files” · Files मा सेभ गर्नुहोस्';
+      el.saveall.textContent = batch.length < unsaved ? `⬇️ Save next ${batch.length} of ${unsaved} ${where}` : `⬇️ Save ${unsaved} ${where}`;
     }
     el.saveall.disabled = unsaved === 0;
     document.getElementById('delbar').classList.toggle('hidden', !received.length);
@@ -1087,8 +1103,15 @@
   el.saveall.addEventListener('click', () => {
     const unsaved = received.filter((r) => !r.saved);
     if (!unsaved.length) return;
-    saveItems(isIOS ? unsaved.slice(0, SHARE_BATCH) : unsaved);
+    saveItems(isIOS ? nextIOSBatch(unsaved) : unsaved);
   });
+
+  // iPhone: photos/videos go to Photos, other files (PDF, CSV…) to the Files app, so save them in separate taps
+  function nextIOSBatch(unsaved) {
+    if (!unsaved.length) return [];
+    const media = isMedia(unsaved[0].file);
+    return unsaved.filter((r) => isMedia(r.file) === media).slice(0, SHARE_BATCH);
+  }
 
   // Must be called directly from a tap (iOS requires a user gesture for navigator.share)
   function saveItems(items) {

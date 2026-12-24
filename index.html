@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0f172a">
 <title>PhotoBridge – Laptop ⇄ iPhone photo transfer</title>
-<link rel="stylesheet" href="style.css?v=14">
+<link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <header>
@@ -51,11 +51,11 @@
     </div>
 
     <div class="card send-only">
-      <h2>Send photos · फोटो पठाउनुहोस्</h2>
+      <h2>Send files · फाइल पठाउनुहोस्</h2>
       <div class="pickrow">
         <label class="pick">
-          <input id="filepick" type="file" multiple accept="image/*,video/*,.heic,.heif">
-          <span>🖼️ Choose photos · फोटो छान्नुहोस्</span>
+          <input id="filepick" type="file" multiple>
+          <span>🗂️ Choose files · फाइल छान्नुहोस् <small>(photos, videos, PDF, CSV…)</small></span>
         </label>
         <label class="pick" id="folderpick-wrap">
           <input id="folderpick" type="file" webkitdirectory directory multiple>
@@ -72,7 +72,7 @@
       </div>
       <p class="hint"><b>Many folders at once:</b> click “Choose folders”, pick the folder that holds them (for example <i>Pictures</i>), then tick the folders you want and press Send.<br>
         धेरै फोल्डर एकैचोटि: ती फोल्डर भएको मुख्य फोल्डर (जस्तै Pictures) छान्नुहोस्, अनि चाहिएका फोल्डरमा ✓ लगाएर Send थिच्नुहोस्।<br>
-        A folder sends every photo/video inside it, sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to the other device, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
+        A folder sends every file inside it (photos, videos, PDF, CSV…), sub‑folders too. If Chrome asks “Upload files to this site?”, click <b>Upload</b> (photos go only to the other device, not the internet). Several folders at once: select them in File Explorer (Ctrl+click) and drag them onto this page.<br>
         धेरै फोल्डर एकैचोटि: File Explorer मा Ctrl थिचेर छानेर यो page मा तान्नुहोस्।</p>
       <div id="sendprogress"></div>
       <button id="stopall" class="ghost hidden" style="margin:8px 0">⏹ Stop all</button>
@@ -115,6 +115,6 @@
   if (!window.Peer) document.write('<script src="vendor/peerjs.min.js"><\/script>');
   if (!window.qrcode) document.write('<script src="vendor/qrcode.js"><\/script>');
 </script>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>
